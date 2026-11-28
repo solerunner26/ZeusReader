@@ -96,6 +96,8 @@ fun PrepareOfflineScreen(viewModel: VocabularyViewModel, onBack: () -> Unit, mod
     val packStatus by viewModel.packStatus.collectAsStateWithLifecycle()
     val downloading by viewModel.downloadingLang.collectAsStateWithLifecycle()
     val message by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val elapsed by viewModel.elapsedSeconds.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { viewModel.refreshPackStatus() }
     Column(modifier.fillMaxSize().statusBarsPadding()) {
         ZeusTopBar("Offline packs", subtitle = "Read, look up and translate in airplane mode", onBack = onBack)
         PrepareOfflineContent(
@@ -103,6 +105,8 @@ fun PrepareOfflineScreen(viewModel: VocabularyViewModel, onBack: () -> Unit, mod
             downloadingLang = downloading,
             statusMessage = message,
             onDownloadPack = viewModel::downloadPack,
+            elapsedSeconds = elapsed,
+            onTestPack = viewModel::testPack,
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = rememberNavBarClearance())
         )
     }
@@ -114,7 +118,9 @@ internal fun PrepareOfflineContent(
     downloadingLang: StudyTargetLanguage?,
     statusMessage: String?,
     onDownloadPack: (StudyTargetLanguage) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    elapsedSeconds: Int = 0,
+    onTestPack: (StudyTargetLanguage) -> Unit = {}
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
@@ -126,18 +132,31 @@ internal fun PrepareOfflineContent(
                 Text("Dictionary and seed meanings work in airplane mode. Language packs add full sentence translation.", style = type.caption, color = c.onAccent.copy(alpha = 0.88f))
             }
         }
-        PackCard("English dictionary", "WordNet + bilingual seed", packStatus.englishDictionaryReady, false) {}
-        PackCard("English → हिन्दी", "ML Kit Hindi pack", packStatus.hindiPackDownloaded, downloadingLang == StudyTargetLanguage.HINDI) { onDownloadPack(StudyTargetLanguage.HINDI) }
-        PackCard("English → ગુજરાતી", "ML Kit Gujarati pack", packStatus.gujaratiPackDownloaded, downloadingLang == StudyTargetLanguage.GUJARATI) { onDownloadPack(StudyTargetLanguage.GUJARATI) }
-        if (!statusMessage.isNullOrBlank()) Text(statusMessage, style = type.caption, color = c.accentInk)
+        PackCard("English dictionary", "WordNet + bilingual seed", packStatus.englishDictionaryReady, false, 0, {}, null)
+        PackCard("English → हिन्दी", "About 30 MB · one time", packStatus.hindiPackDownloaded, downloadingLang == StudyTargetLanguage.HINDI, elapsedSeconds, { onDownloadPack(StudyTargetLanguage.HINDI) }) { onTestPack(StudyTargetLanguage.HINDI) }
+        PackCard("English → ગુજરાતી", "About 30 MB · one time", packStatus.gujaratiPackDownloaded, downloadingLang == StudyTargetLanguage.GUJARATI, elapsedSeconds, { onDownloadPack(StudyTargetLanguage.GUJARATI) }) { onTestPack(StudyTargetLanguage.GUJARATI) }
+        if (!statusMessage.isNullOrBlank()) {
+            Text(statusMessage, style = type.label, color = if (statusMessage.startsWith("✗")) c.rose else c.ink,
+                modifier = Modifier.fillMaxWidth().clip(com.solerunner26.zeusreader.ui.theme.ZeusShapes.tile).background(c.tint).padding(ZeusSpacing.md))
+        }
     }
 }
 
 @Composable
-private fun PackCard(title: String, subtitle: String, ready: Boolean, downloading: Boolean, onDownload: () -> Unit) {
+private fun PackCard(title: String, subtitle: String, ready: Boolean, downloading: Boolean, elapsed: Int, onDownload: () -> Unit, onTest: (() -> Unit)?) {
     ZeusCard(Modifier.fillMaxWidth()) {
-        MenuRow(title, subtitle = if (ready) "Ready offline" else if (downloading) "Downloading…" else subtitle, icon = if (ready) Icons.Rounded.CheckCircle else Icons.Rounded.CloudDownload, tone = if (ready) Tone.Ok else Tone.Accent) {
-            if (!ready) SecondaryButton("Download", onDownload, enabled = !downloading)
+        MenuRow(
+            title,
+            subtitle = when {
+                ready -> "Ready offline"
+                downloading -> "Downloading… ${elapsed}s (needs internet; usually under 2 minutes)"
+                else -> subtitle
+            },
+            icon = if (ready) Icons.Rounded.CheckCircle else Icons.Rounded.CloudDownload,
+            tone = if (ready) Tone.Ok else Tone.Accent
+        ) {
+            if (!ready) SecondaryButton(if (downloading) "…" else "Download", onDownload, enabled = !downloading)
+            else if (onTest != null) SecondaryButton("Test", onTest)
         }
         if (downloading) ZeusLinearProgress()
     }

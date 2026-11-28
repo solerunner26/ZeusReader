@@ -50,22 +50,51 @@ class VocabularyViewModel @Inject constructor(
         }
     }
 
+    private val _elapsedSeconds = MutableStateFlow(0)
+    /** Seconds since the current pack download started (ML Kit gives no percentage). */
+    val elapsedSeconds: StateFlow<Int> = _elapsedSeconds.asStateFlow()
+
+    /** Downloads a pack, then proves it works with a real test translation. */
     fun downloadPack(target: StudyTargetLanguage) {
+        if (_downloadingLang.value != null) return
         viewModelScope.launch {
             _downloadingLang.value = target
             _statusMessage.value = null
-            val result = translationService.downloadLanguagePack(target)
-            result.fold(
-                onSuccess = {
-                    _statusMessage.value = "${target.displayName} offline pack ready."
-                    refreshPackStatus()
-                },
-                onFailure = { err ->
-                    _statusMessage.value = "Download failed: ${err.message ?: "check network"}"
+            _elapsedSeconds.value = 0
+            val ticker = launch {
+                while (true) {
+                    kotlinx.coroutines.delay(1_000)
+                    _elapsedSeconds.value += 1
                 }
-            )
-            _downloadingLang.value = null
+            }
+            try {
+                val result = translationService.downloadLanguagePack(target)
+                _statusMessage.value = if (result.isSuccess) {
+                    val test = translationService.translateFromEnglish(TEST_SENTENCE, target).getOrNull()
+                    if (!test.isNullOrBlank()) "✓ ${target.displayName} works offline: “$TEST_SENTENCE” → “$test”"
+                    else "Pack downloaded, but the test translation failed: ${translationService.lastFailureReason() ?: "try again"}"
+                } else {
+                    "✗ ${translationService.lastFailureReason() ?: result.exceptionOrNull()?.message ?: "Download failed. Check the internet and try again."}"
+                }
+                refreshPackStatus()
+            } finally {
+                ticker.cancel()
+                _downloadingLang.value = null
+            }
         }
+    }
+
+    /** Runs a test translation for a pack that says it is ready. */
+    fun testPack(target: StudyTargetLanguage) {
+        viewModelScope.launch {
+            _statusMessage.value = "Testing ${target.displayName}…"
+            val out = translationService.translateFromEnglish(TEST_SENTENCE, target).getOrNull()
+            _statusMessage.value = if (!out.isNullOrBlank()) "✓ “$TEST_SENTENCE” → “$out”" else "✗ ${translationService.lastFailureReason() ?: "Test failed"}"
+        }
+    }
+
+    private companion object {
+        const val TEST_SENTENCE = "Reading opens new worlds."
     }
 
     fun reviewWord(word: VocabWordEntity, grade: ReviewGrade) {

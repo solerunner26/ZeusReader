@@ -36,8 +36,14 @@ data class TranslatedPassageResult(
     val fromCache: Boolean,
     val pairs: List<AlignedSentencePair>,
     /** Sentences that could not be translated this time (model missing, offline…); never cached. */
-    val failedCount: Int = 0
-)
+    val failedCount: Int = 0,
+    /** All sentences in the passage; [pairs] can hold fewer while translation is still streaming in. */
+    val totalSentences: Int = pairs.size,
+    /** Why sentences failed, in plain words (from the translation service). */
+    val failureReason: String? = null
+) {
+    val complete: Boolean get() = pairs.size >= totalSentences
+}
 
 interface ServerTranslationDelegate {
     suspend fun translateBatch(sentences: List<String>, target: StudyTargetLanguage): Result<List<String>>
@@ -64,7 +70,9 @@ class TranslatedReadingEngine @Inject constructor(
         passageText: String,
         targetLang: StudyTargetLanguage,
         enginePreference: TranslationEnginePreference,
-        forceRetranslate: Boolean = false
+        forceRetranslate: Boolean = false,
+        startFraction: Float = 0f,
+        onProgress: (suspend (TranslatedPassageResult) -> Unit)? = null
     ): TranslatedPassageResult {
         val passageHash = SentenceSegmenter.sha256(passageText.trim())
         val glossaryEntries = libraryDao.getBookGlossary(editionId)
@@ -103,12 +111,33 @@ class TranslatedReadingEngine @Inject constructor(
         val sentences = SentenceSegmenter.segmentSentences(passageText)
         val now = System.currentTimeMillis()
         val translatableIdx = sentences.indices.filterNot { SentenceSegmenter.looksNonTranslatable(sentences[it]) }
-        val translatedByIdx = translateSentences(
-            sentences = translatableIdx.map { sentences[it] },
-            glossaryTerms = glossaryTerms,
-            targetLang = targetLang,
-            enginePreference = enginePreference
-        ).let { out -> translatableIdx.zip(out).toMap() }
+        // Reading position first, then the rest — and stream each small batch so text appears at once.
+        val startAt = (startFraction.coerceIn(0f, 1f) * sentences.size).toInt()
+        val ordered = translatableIdx.filter { it >= startAt } + translatableIdx.filter { it < startAt }
+        val translatedByIdx = HashMap<Int, String?>()
+        val done = sentences.indices.filter { it !in translatableIdx }.toMutableSet()
+        for (batch in ordered.chunked(STREAM_BATCH)) {
+            val out = translateSentences(batch.map { sentences[it] }, glossaryTerms, targetLang, enginePreference)
+            batch.forEachIndexed { k, idx -> translatedByIdx[idx] = out.getOrNull(k) }
+            done += batch
+            if (onProgress != null && done.size < sentences.size) {
+                onProgress(
+                    TranslatedPassageResult(
+                        passageHash = passageHash,
+                        glossaryRevision = glossaryRevision,
+                        engineIdVersion = effectiveEngineId,
+                        fromCache = false,
+                        pairs = done.sorted().map { idx ->
+                            val tr = if (idx in translatedByIdx) translatedByIdx[idx] ?: sentences[idx] else sentences[idx]
+                            AlignedSentencePair(idx, sentences[idx], tr, tr == sentences[idx])
+                        },
+                        failedCount = translatedByIdx.count { it.value == null },
+                        totalSentences = sentences.size,
+                        failureReason = mlKitTranslationService.lastFailureReason()
+                    )
+                )
+            }
+        }
 
         var failed = 0
         val pairs = sentences.mapIndexed { idx, sentence ->
@@ -146,7 +175,9 @@ class TranslatedReadingEngine @Inject constructor(
             engineIdVersion = effectiveEngineId,
             fromCache = false,
             pairs = pairs,
-            failedCount = failed
+            failedCount = failed,
+            totalSentences = sentences.size,
+            failureReason = if (failed > 0) mlKitTranslationService.lastFailureReason() else null
         )
     }
 
@@ -207,6 +238,9 @@ class TranslatedReadingEngine @Inject constructor(
     }
 
     companion object {
+        /** Sentences per streamed batch. */
+        const val STREAM_BATCH = 8
+
         fun protectGlossaryTerms(
             sentence: String,
             glossaryTerms: List<String>

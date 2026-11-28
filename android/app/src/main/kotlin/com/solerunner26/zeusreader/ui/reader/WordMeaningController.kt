@@ -60,7 +60,7 @@ class WordMeaningController(
                 it.copy(
                     sentenceLoading = false,
                     sentenceTranslation = out.getOrNull()?.takeIf { t -> t.isNotBlank() }
-                        ?: "Couldn't translate right now. Connect to the internet once so the ${language.displayName} pack can download."
+                        ?: ("⚠ " + (translation.lastFailureReason() ?: "Couldn't translate right now. Connect to the internet once so the ${language.displayName} pack can download."))
                 )
             }
         }

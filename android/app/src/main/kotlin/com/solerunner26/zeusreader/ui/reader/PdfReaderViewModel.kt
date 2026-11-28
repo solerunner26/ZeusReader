@@ -202,7 +202,8 @@ class PdfReaderViewModel @Inject constructor(
         _targetLanguage.value = lang
         if (sentenceContext.isNotBlank()) {
             viewModelScope.launch {
-                _sentenceTranslation.value = translationService.translateFromEnglish(sentenceContext, lang).getOrNull()
+                _sentenceTranslation.value = null
+                _sentenceTranslation.value = sentenceOrReason(sentenceContext, lang)
             }
         }
         if (_translatedModeEnabled.value) {
@@ -212,6 +213,11 @@ class PdfReaderViewModel @Inject constructor(
 
     fun toggleTranslatedReadingMode(enabled: Boolean) {
         _translatedModeEnabled.value = enabled
+        if (!enabled) {
+            translateJob?.cancel()
+            translateKey = null
+            _isTranslatingPassage.value = false
+        }
         if (enabled) {
             translateCurrentPdfPage(forceRetranslate = false)
         }
@@ -362,15 +368,31 @@ class PdfReaderViewModel @Inject constructor(
     }
 
     fun lookupWord(word: String, sentenceContext: String = "") {
+        _dictionaryResult.value = null
+        _sentenceTranslation.value = null
         viewModelScope.launch {
-            _dictionaryResult.value = dictionaryRepository.lookup(word)
-            if (sentenceContext.isNotBlank()) {
-                _sentenceTranslation.value = translationService
-                    .translateFromEnglish(sentenceContext, _targetLanguage.value)
-                    .getOrNull()
-            }
+            _dictionaryResult.value = quickLookup(word)
+            if (sentenceContext.isNotBlank()) _sentenceTranslation.value = sentenceOrReason(sentenceContext, _targetLanguage.value)
         }
     }
+
+    /** Translation of [text], or a plain reason why not — never null, so no spinner can wait forever. */
+    private suspend fun sentenceOrReason(text: String, lang: StudyTargetLanguage): String =
+        translationService.translateFromEnglish(text, lang).getOrNull()?.takeIf { it.isNotBlank() }
+            ?: ("⚠ " + (translationService.lastFailureReason() ?: "Couldn't translate right now. Check the internet and try again."))
+
+    /** Dictionary result at once (offline), then a Hindi/Gujarati gloss from the on-device pack if it is ready. */
+    private suspend fun quickLookup(word: String): DictionaryLookupResult {
+        val base = dictionaryRepository.lookup(word, allowMlKitFallback = false)
+        val lang = _targetLanguage.value
+        val has = if (lang == StudyTargetLanguage.HINDI) base.hindiGlosses.isNotEmpty() else base.gujaratiGlosses.isNotEmpty()
+        if (has || !translationService.isLanguageReady(lang)) return base
+        val gloss = translationService.translateFromEnglish(base.matchedLemma.ifBlank { word }, lang).getOrNull()?.takeIf { it.isNotBlank() } ?: return base
+        val g = com.solerunner26.zeusreader.dictionary.BilingualGloss(lang, "", gloss, "", "On-device translation", isMlKitFallback = true)
+        return if (lang == StudyTargetLanguage.HINDI) base.copy(hindiGlosses = listOf(g), usedMlKitFallback = true)
+        else base.copy(gujaratiGlosses = listOf(g), usedMlKitFallback = true)
+    }
+
 
     fun saveLookupToVocabulary(result: DictionaryLookupResult, lang: StudyTargetLanguage, sentenceContext: String) {
         val now = System.currentTimeMillis()
@@ -660,15 +682,24 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    private var translateJob: kotlinx.coroutines.Job? = null
+    private var translateKey: String? = null
+
     private fun translateCurrentPdfPage(forceRetranslate: Boolean) {
         val activeSession = session ?: return
         val editionId = editionIdFlow.value ?: return
         val pageIndex = (_uiState.value as? PdfReaderUiState.Ready)?.currentPage ?: 0
-        viewModelScope.launch {
+        val key = "$pageIndex|${_targetLanguage.value}|${_translationEnginePreference.value}"
+        if (!forceRetranslate && key == translateKey && (translateJob?.isActive == true || _translatedPassage.value?.complete == true)) return
+        translateJob?.cancel()
+        translateKey = key
+        _translatedPassage.value = null
+        translateJob = viewModelScope.launch {
+            val me = coroutineContext[kotlinx.coroutines.Job]
             _isTranslatingPassage.value = true
-            _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
             _ocrNotice.value = null
             try {
+                _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
                 var pageText = extractCleanPdfPageText(activeSession, pageIndex)
                 if (pageText.isBlank()) {
                     val bmp = activeSession.renderPage(pageIndex, targetWidthPx = 1280, autoCropMargins = false).getOrNull()
@@ -691,7 +722,8 @@ class PdfReaderViewModel @Inject constructor(
                     passageText = pageText,
                     targetLang = _targetLanguage.value,
                     enginePreference = _translationEnginePreference.value,
-                    forceRetranslate = forceRetranslate
+                    forceRetranslate = forceRetranslate,
+                    onProgress = { partial -> _translatedPassage.value = partial }
                 )
                 _translatedPassage.value = result
 
@@ -714,7 +746,7 @@ class PdfReaderViewModel @Inject constructor(
                     )
                 }
             } finally {
-                _isTranslatingPassage.value = false
+                if (translateJob == null || translateJob == me) _isTranslatingPassage.value = false
             }
         }
     }

@@ -61,6 +61,9 @@ interface TranslationService {
     /** Translates many sentences with one warm translator; failed items are null. */
     suspend fun translateManyFromEnglish(texts: List<String>, target: StudyTargetLanguage): List<String?> =
         texts.map { translateFromEnglish(it, target).getOrNull() }
+
+    /** Plain-language reason for the last failure (shown to the reader), or null. */
+    fun lastFailureReason(): String? = null
 }
 
 @Singleton
@@ -100,12 +103,25 @@ class MlKitTranslationService @Inject constructor(
             )
         }
 
+    @Volatile
+    private var lastFailure: String? = null
+
+    override fun lastFailureReason(): String? = lastFailure
+
+    private fun describe(t: Throwable, target: StudyTargetLanguage): String = when {
+        t is kotlinx.coroutines.TimeoutCancellationException -> "The ${target.displayName} pack is taking too long to download. Check the internet and try again."
+        t.message?.contains("initialized", ignoreCase = true) == true -> "Translation engine didn't start. Close and reopen the book."
+        t.message?.contains("network", ignoreCase = true) == true || t is java.io.IOException ->
+            "No internet to download the ${target.displayName} pack (one time, about 30 MB)."
+        else -> "Translation failed: ${t.message ?: t.javaClass.simpleName}"
+    }
+
     private suspend fun ensureModel(target: StudyTargetLanguage) {
         if (target in readyLanguages) return
         downloadLocks.getValue(target).withLock {
             if (target in readyLanguages) return
             val model = TranslateRemoteModel.Builder(target.mlKitCode).build()
-            if (!runCatching { isModelDownloaded(model) }.getOrDefault(false)) {
+            if (!runCatching { withTimeout(STATUS_TIMEOUT_MS) { isModelDownloaded(model) } }.getOrDefault(false)) {
                 withTimeout(MODEL_DOWNLOAD_TIMEOUT_MS) {
                     suspendCancellableCoroutine<Unit> { cont ->
                         translatorFor(target).downloadModelIfNeeded(DownloadConditions.Builder().build())
@@ -121,14 +137,18 @@ class MlKitTranslationService @Inject constructor(
     override suspend fun isLanguageReady(target: StudyTargetLanguage): Boolean {
         if (target in readyLanguages) return true
         val ready = withContext(Dispatchers.IO) {
-            runCatching { isModelDownloaded(TranslateRemoteModel.Builder(target.mlKitCode).build()) }.getOrDefault(false)
+            runCatching { withTimeout(STATUS_TIMEOUT_MS) { isModelDownloaded(TranslateRemoteModel.Builder(target.mlKitCode).build()) } }.getOrDefault(false)
         }
         if (ready) readyLanguages.add(target)
         return ready
     }
 
     override suspend fun downloadLanguagePack(target: StudyTargetLanguage): Result<Unit> =
-        withContext(Dispatchers.IO) { runCatching { ensureModel(target) } }
+        withContext(Dispatchers.IO) {
+            runCatching { ensureModel(target) }
+                .onSuccess { lastFailure = null }
+                .onFailure { lastFailure = describe(it, target) }
+        }
 
     override suspend fun translateFromEnglish(
         text: String,
@@ -138,16 +158,26 @@ class MlKitTranslationService @Inject constructor(
         runCatching {
             ensureModel(target)
             translateWarm(text, target)
-        }
+        }.onSuccess { lastFailure = null }.onFailure { lastFailure = describe(it, target) }
     }
 
     override suspend fun translateManyFromEnglish(texts: List<String>, target: StudyTargetLanguage): List<String?> =
         withContext(Dispatchers.IO) {
-            if (runCatching { ensureModel(target) }.isFailure) return@withContext texts.map { null }
-            texts.map { t -> if (t.isBlank()) "" else runCatching { translateWarm(t, target) }.getOrNull() }
+            val ready = runCatching { ensureModel(target) }
+            ready.exceptionOrNull()?.let {
+                lastFailure = describe(it, target)
+                return@withContext texts.map { null }
+            }
+            translateWithBreaker(texts, SENTENCE_TIMEOUT_MS, MAX_CONSECUTIVE_FAILURES,
+                onError = { lastFailure = describe(it, target) },
+                onSuccess = { lastFailure = null }
+            ) { t -> translateRaw(t, target) }
         }
 
     private suspend fun translateWarm(text: String, target: StudyTargetLanguage): String =
+        withTimeout(SENTENCE_TIMEOUT_MS) { translateRaw(text, target) }
+
+    private suspend fun translateRaw(text: String, target: StudyTargetLanguage): String =
         suspendCancellableCoroutine { cont ->
             translatorFor(target).translate(text)
                 .addOnSuccessListener { out -> if (cont.isActive) cont.resume(out) }
@@ -206,8 +236,36 @@ class MlKitTranslationService @Inject constructor(
                 }
         }
 
-    private companion object {
+    companion object {
+        /**
+         * Translates [texts] one by one with a per-sentence [timeoutMs]; after [maxConsecutiveFailures] failures
+         * in a row the rest are skipped (null) so the reader never waits on a broken engine.
+         */
+        suspend fun translateWithBreaker(
+            texts: List<String>,
+            timeoutMs: Long,
+            maxConsecutiveFailures: Int,
+            onError: (Throwable) -> Unit = {},
+            onSuccess: () -> Unit = {},
+            translate: suspend (String) -> String
+        ): List<String?> {
+            var consecutive = 0
+            return texts.map { t ->
+                when {
+                    t.isBlank() -> ""
+                    consecutive >= maxConsecutiveFailures -> null
+                    else -> runCatching { withTimeout(timeoutMs) { translate(t) } }
+                        .onSuccess { consecutive = 0; onSuccess() }
+                        .onFailure { consecutive++; onError(it) }
+                        .getOrNull()
+                }
+            }
+        }
+
         const val MODEL_DOWNLOAD_TIMEOUT_MS = 180_000L
+        const val STATUS_TIMEOUT_MS = 10_000L
+        const val SENTENCE_TIMEOUT_MS = 15_000L
+        const val MAX_CONSECUTIVE_FAILURES = 3
     }
 }
 

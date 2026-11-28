@@ -98,6 +98,9 @@ object ZeusSizes {
     val selectionHandle = 22.dp
     val selectionBarHeight = 52.dp
     val toolbarDot = 36.dp
+    val quoteRingHeight = 380.dp
+    val quoteRingCardWidth = 232.dp
+    val quoteRingCardHeight = 300.dp
     val edgeZoneWidth = 64.dp
     val brightnessZoneWidth = 28.dp
     val ribbonWidth = 24.dp

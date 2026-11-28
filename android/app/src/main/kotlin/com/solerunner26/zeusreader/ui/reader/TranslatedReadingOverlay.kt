@@ -169,9 +169,10 @@ fun TranslatedReadingOverlay(
                 ink = ink,
                 loading = true
             )
-            failed > 0 && failed == pairs.count { !sentenceLooksFixed(it.sourceEnglish) } -> StatusCard(
-                title = "$langName pack isn't on this phone yet",
-                body = "Connect to the internet once and tap Try again. The pack downloads one time; after that it works offline.",
+            !isTranslating && failed > 0 && failed == pairs.count { !sentenceLooksFixed(it.sourceEnglish) } -> StatusCard(
+                title = "Couldn't translate into $langName",
+                body = (passageResult?.failureReason ?: "The $langName pack isn't on this phone yet.") +
+                    " The pack downloads once (about 30 MB) and then works offline.",
                 ink = ink,
                 actionLabel = "Try again",
                 onAction = onRetranslatePassage
@@ -182,9 +183,15 @@ fun TranslatedReadingOverlay(
                 ink = ink
             )
             else -> {
-                if (isTranslating) ZeusLinearProgress(modifier = Modifier.padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs))
-                if (failed > 0) {
-                    Notice("$failed sentences stayed in English (no connection). Tap Try again in Options.", ink)
+                val total = passageResult?.totalSentences ?: pairs.size
+                if (isTranslating) {
+                    Column(Modifier.padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
+                        ZeusLinearProgress(progress = if (total > 0) pairs.size.toFloat() / total else null)
+                        Text("Translating into $langName… ${pairs.size} of $total sentences", style = type.tiny, color = ink.copy(alpha = 0.7f))
+                    }
+                }
+                if (!isTranslating && failed > 0) {
+                    Notice("$failed sentences stayed in English. ${passageResult?.failureReason.orEmpty()} Tap Try again in Options.".replace("  ", " "), ink)
                 }
                 if (!ocrNotice.isNullOrBlank()) Notice(ocrNotice, ink)
                 LazyColumn(

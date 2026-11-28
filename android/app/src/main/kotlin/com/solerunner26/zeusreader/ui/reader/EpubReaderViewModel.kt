@@ -90,22 +90,37 @@ class EpubReaderViewModel @Inject constructor(
     /** Zap: offline word lookup (+ optional sentence translation) for EPUB selections. */
     fun lookupWord(word: String, sentenceContext: String = "") {
         _dictionaryResult.value = null
+        _sentenceTranslation.value = null
         viewModelScope.launch {
-            _dictionaryResult.value = dictionaryRepository.lookup(word)
-            if (sentenceContext.isNotBlank()) {
-                _sentenceTranslation.value = translationService
-                    .translateFromEnglish(sentenceContext, _targetLanguage.value)
-                    .getOrNull()
-            }
+            _dictionaryResult.value = quickLookup(word)
+            if (sentenceContext.isNotBlank()) _sentenceTranslation.value = sentenceOrReason(sentenceContext, _targetLanguage.value)
         }
     }
+
+    /** Translation of [text], or a plain reason why not — never null, so no spinner can wait forever. */
+    private suspend fun sentenceOrReason(text: String, lang: StudyTargetLanguage): String =
+        translationService.translateFromEnglish(text, lang).getOrNull()?.takeIf { it.isNotBlank() }
+            ?: ("⚠ " + (translationService.lastFailureReason() ?: "Couldn't translate right now. Check the internet and try again."))
+
+    /** Dictionary result at once (offline), then a Hindi/Gujarati gloss from the on-device pack if it is ready. */
+    private suspend fun quickLookup(word: String): DictionaryLookupResult {
+        val base = dictionaryRepository.lookup(word, allowMlKitFallback = false)
+        val lang = _targetLanguage.value
+        val has = if (lang == StudyTargetLanguage.HINDI) base.hindiGlosses.isNotEmpty() else base.gujaratiGlosses.isNotEmpty()
+        if (has || !translationService.isLanguageReady(lang)) return base
+        val gloss = translationService.translateFromEnglish(base.matchedLemma.ifBlank { word }, lang).getOrNull()?.takeIf { it.isNotBlank() } ?: return base
+        val g = com.solerunner26.zeusreader.dictionary.BilingualGloss(lang, "", gloss, "", "On-device translation", isMlKitFallback = true)
+        return if (lang == StudyTargetLanguage.HINDI) base.copy(hindiGlosses = listOf(g), usedMlKitFallback = true)
+        else base.copy(gujaratiGlosses = listOf(g), usedMlKitFallback = true)
+    }
+
 
     fun translateSentence(sentence: String, lang: StudyTargetLanguage) {
         _targetLanguage.value = lang
         if (sentence.isBlank()) return
         _sentenceTranslation.value = null
         viewModelScope.launch {
-            _sentenceTranslation.value = translationService.translateFromEnglish(sentence, lang).getOrNull()
+            _sentenceTranslation.value = sentenceOrReason(sentence, lang)
         }
     }
 
@@ -400,6 +415,11 @@ class EpubReaderViewModel @Inject constructor(
 
     fun toggleTranslatedReadingMode(enabled: Boolean) {
         _translatedModeEnabled.value = enabled
+        if (!enabled) {
+            translateJob?.cancel()
+            translateKey = null
+            _isTranslatingPassage.value = false
+        }
         if (enabled) {
             translateCurrentChapter(forceRetranslate = false)
         }
@@ -447,15 +467,28 @@ class EpubReaderViewModel @Inject constructor(
         }
     }
 
+    private var translateJob: kotlinx.coroutines.Job? = null
+    private var translateKey: String? = null
+    private var lastShownKey: String? = null
+
     private fun translateCurrentChapter(forceRetranslate: Boolean) {
         val active = session ?: return
         val editionId = editionIdFlow.value ?: return
         val href = latestLocator?.href?.toString()
         val sectionId = href ?: "epub_section_0"
-        viewModelScope.launch {
+        val key = "$sectionId|${_targetLanguage.value}|${_translationEnginePreference.value}"
+        // One translation at a time: page moves inside the same chapter must not start it again.
+        if (!forceRetranslate && key == translateKey && (translateJob?.isActive == true || _translatedPassage.value?.complete == true)) return
+        translateJob?.cancel()
+        translateKey = key
+        if (forceRetranslate || key != lastShownKey) _translatedPassage.value = null
+        lastShownKey = key
+        val startFraction = latestLocator?.locations?.progression?.toFloat() ?: 0f
+        translateJob = viewModelScope.launch {
+            val me = coroutineContext[kotlinx.coroutines.Job]
             _isTranslatingPassage.value = true
-            _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
             try {
+                _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
                 val sectionText = active.extractSectionPlainText(href)
                 if (sectionText.isBlank()) {
                     _translatedPassage.value = null
@@ -468,7 +501,9 @@ class EpubReaderViewModel @Inject constructor(
                     passageText = sectionText,
                     targetLang = _targetLanguage.value,
                     enginePreference = _translationEnginePreference.value,
-                    forceRetranslate = forceRetranslate
+                    forceRetranslate = forceRetranslate,
+                    startFraction = startFraction,
+                    onProgress = { partial -> _translatedPassage.value = partial }
                 )
                 _translatedPassage.value = result
 
@@ -484,7 +519,7 @@ class EpubReaderViewModel @Inject constructor(
                     )
                 }
             } finally {
-                _isTranslatingPassage.value = false
+                if (translateJob == null || translateJob == me) _isTranslatingPassage.value = false
             }
         }
     }

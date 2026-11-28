@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material.icons.automirrored.rounded.ViewList
 import com.solerunner26.zeusreader.ui.components.PrimaryButton
 import com.solerunner26.zeusreader.ui.theme.neonBorder
 import com.solerunner26.zeusreader.ui.theme.pressScale
@@ -162,6 +164,8 @@ internal fun PassagesContent(
     var showMoveDialog by remember { mutableStateOf(false) }
     val selecting = uiState.selectedIds.isNotEmpty()
     val bottom = rememberNavBarClearance()
+    var showList by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf<RingQuote?>(null) }
 
     Box(modifier.fillMaxSize().statusBarsPadding().testTag("passages_screen_root")) {
         Column(Modifier.fillMaxSize()) {
@@ -174,6 +178,7 @@ internal fun PassagesContent(
                 }
             } else {
                 ZeusTopBar("Quotes", subtitle = "${plural(uiState.passages.size, "quote")} · ${plural(uiState.folders.size, "collection")}", onBack = onBack) {
+                    CircleIconButton(if (showList) Icons.Rounded.ViewCarousel else Icons.AutoMirrored.Rounded.ViewList, if (showList) "Show card ring" else "Show as list", { showList = !showList })
                     CircleIconButton(Icons.Rounded.Search, "Search quotes", { showSearch = !showSearch })
                     Box {
                         CircleIconButton(Icons.Rounded.Add, "New quote or collection", { showAddMenu = true }, filled = true)
@@ -250,6 +255,22 @@ internal fun PassagesContent(
                             modifier = Modifier.padding(horizontal = ZeusSpacing.gutter)
                         )
                     }
+                } else if (!showList && !selecting) {
+                    item(key = "ring") {
+                        QuoteRing(
+                            quotes = uiState.passages.map { RingQuote(it.passage.id, it.passage.toQuoteShare(uiState.books)) },
+                            onShare = { onShareQuotes(listOf(it.id), null) },
+                            onOpen = { focused = it }
+                        )
+                    }
+                    item(key = "ring_hint") {
+                        Text(
+                            "Swipe to spin · tap a card to bring it round · tap the front card to open it",
+                            style = type.caption, color = c.muted,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter)
+                        )
+                    }
                 } else {
                     itemsIndexed(uiState.passages, key = { _, it -> it.passage.id }) { i, item ->
                         val folderName = uiState.folders.firstOrNull { it.id == item.passage.folderId }?.name ?: "Unsorted"
@@ -270,6 +291,12 @@ internal fun PassagesContent(
             }
         }
         ZeusSnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(ZeusSpacing.gutter).padding(bottom = bottom))
+        QuoteFocusOverlay(
+            item = focused,
+            onDismiss = { focused = null },
+            onShare = { onShareQuotes(listOf(it.id), null) },
+            onStyle = { focused = null; onCreateCard(it.id) }
+        )
     }
 
     if (showNewFolderDialog) {
