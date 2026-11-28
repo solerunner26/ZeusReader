@@ -31,7 +31,7 @@ jobs:
           gradle-home-cache-cleanup: true
       - name: Build & Test Debug APK
         working-directory: android
-        run: ./gradlew testDebugUnitTest assembleDebug
+        run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug --console=plain
       - name: Create GitHub Release with APK
         uses: softprops/action-gh-release@v2
         with:
