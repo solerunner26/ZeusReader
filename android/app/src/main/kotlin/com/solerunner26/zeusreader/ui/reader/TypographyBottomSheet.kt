@@ -186,7 +186,7 @@ internal fun TypographyPanelContent(
             )
         }
 
-        PageTurnSettings()
+        PageTurnSettings(isPdfMode)
 
         SectionCard(title = "One-handed") {
             SwitchRow("Focus ribbon", focusRibbon, onToggleFocusRibbon, subtitle = "Three bright lines, the rest dimmed")
@@ -217,11 +217,26 @@ internal fun TypographyPanelContent(
 
 /** Page-turn feel: the paper fold animation and the left/right page sound. */
 @Composable
-private fun PageTurnSettings() {
+private fun PageTurnSettings(isPdfMode: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val feel = androidx.compose.runtime.remember(context) { ReaderFeelPrefs(context) }
     var animation by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnAnimation) }
     var sound by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnSound) }
+    var layout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pdfLayout) }
+    if (isPdfMode) {
+        SectionCard(title = "PDF layout") {
+            com.solerunner26.zeusreader.ui.components.ZeusSegmented(
+                options = PdfLayout.entries.map { it.label },
+                selectedIndex = PdfLayout.entries.indexOf(layout),
+                onSelect = { i -> layout = PdfLayout.entries[i]; feel.pdfLayout = layout }
+            )
+            androidx.compose.material3.Text(
+                if (layout == PdfLayout.SCROLL) "Pages flow in one long scroll. Pinch or double-tap to zoom." else "One page at a time — swipe, tap the edges or use the arrows to turn.",
+                style = com.solerunner26.zeusreader.ui.theme.ZeusTheme.type.caption,
+                color = com.solerunner26.zeusreader.ui.theme.ZeusTheme.colors.muted
+            )
+        }
+    }
     SectionCard(title = "Page turns") {
         SwitchRow("Page-turn animation", animation, { animation = it; feel.pageTurnAnimation = it }, subtitle = "The page folds over like paper (off on E-ink and with Reduce motion)")
         ZeusDivider()

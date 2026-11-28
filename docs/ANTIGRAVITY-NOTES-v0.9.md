@@ -28,3 +28,34 @@ No change to the SLUM connector, relay, sync, Room schema, importer, dictionary/
 - `OnlineAcquisitionScreen` now groups results per book, asks for the format and auto-downloads when ready.
 - It keeps its own history and cleared-records list in SharedPreferences `zeus_online_history` (see `ui/online/OnlineFormats.kt`).
 - The ViewModel is unchanged. If the connector later supports format filtering on the server, `pickEdition()` is the place to hook in.
+
+---
+
+# v0.10.0 — Zeus PDF viewer (owner-approved)
+
+The PDF reader now has its own viewer (`ui/reader/ZeusPdfViewer.kt`); MuPDF only renders pixels and reports letters.
+- **Layouts:** Scroll (continuous, default) or Pages, switched in Appearance → PDF layout. The setting is stored in `zeus_reader_feel`.
+- **Zoom:**
+  - Pinch is a smooth visual zoom while the fingers are down, then re-lays out on release (one frame, `requestScrollToItem`).
+  - Double-tap zooms to 2.5×.
+  - When zoomed, a sharp tile covers the visible region.
+  - Low-res placeholders show while pages load.
+  - The viewer keeps its own bitmap LRU (≤ 96 MB / heap÷6).
+- **Text on the page:**
+  - Tap a word to open the meaning bubble.
+  - Long-press selects (drag to extend; teardrop handles adjust).
+  - Selection toolbar: copy, 4 highlight inks, quote, translate, listen.
+  - Search marks show on every page.
+- **Highlights on exact letters** are stored in `HighlightEntity.locatorJson` as `{"kind":"zeus_pdf_mark_v1",...}`, so there is no Room change. Older highlights still list in the Highlights sheet.
+
+## New read-only functions in `reader/pdf/MuPdfDocumentSession.kt`
+- `pageSize(i)`
+- `renderRegion(i, outW, outH, l, t, r, b)` (white background, not cached)
+- `pageText(i)` → `PdfPageText`, with `charAt`, `wordRange`, `textBetween`, `lineBoxes` and `sentenceAt`; unit-tested in `PdfPageTextTest`.
+
+Existing functions are unchanged.
+
+## `PdfReaderViewModel`
+- `loadPage()` no longer renders a bitmap when not in reflow mode, because the viewer draws pages itself.
+- `goToPage()` emits on `pageJumps`.
+- `viewerPageChanged()` records the page without re-rendering.

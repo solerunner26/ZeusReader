@@ -96,6 +96,12 @@ object ZeusPalette {
     val einkSoft = Color(0xFF333333)
     val warmLight = Color(0xFFFFA726)
     val searchHit = Color(0xFFFFD54F)
+    /** On-page highlight inks (drawn at ~40% over the page). */
+    val markYellow = Color(0xFFFFD54F)
+    val markGreen = Color(0xFF7BE0A0)
+    val markBlue = Color(0xFF7CC4FF)
+    val markPink = Color(0xFFFF9EC4)
+    val selection = Color(0xFF4D9BFF)
     val cardMidGrey = Color(0xFF5A5A5A)
     val stickerCream = Color(0xFFFFF4D6)
     val stickerInk = Color(0xFF120B2E)

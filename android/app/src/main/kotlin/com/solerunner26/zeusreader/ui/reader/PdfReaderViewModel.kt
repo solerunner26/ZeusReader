@@ -252,6 +252,92 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    // ---------------------------------------------------------------- Zeus PDF viewer support
+    private val _pageSizes = MutableStateFlow<List<com.solerunner26.zeusreader.reader.pdf.PdfPageSize?>>(emptyList())
+    /** Page sizes as they load (null = not measured yet; the viewer uses the first page's shape meanwhile). */
+    val pageSizes: StateFlow<List<com.solerunner26.zeusreader.reader.pdf.PdfPageSize?>> = _pageSizes.asStateFlow()
+
+    private val _pageJumps = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    /** Pages the viewer should move to (outline, search, jump sheet, page buttons). */
+    val pageJumps: kotlinx.coroutines.flow.SharedFlow<Int> = _pageJumps
+
+    private val _activeQuery = MutableStateFlow("")
+    val activeQuery: StateFlow<String> = _activeQuery.asStateFlow()
+
+    private val textCache = object : LinkedHashMap<Int, com.solerunner26.zeusreader.reader.pdf.PdfPageText>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, com.solerunner26.zeusreader.reader.pdf.PdfPageText>?) = size > 16
+    }
+
+    private fun measurePages(active: MuPdfDocumentSession, count: Int) {
+        _pageSizes.value = List(count) { null }
+        viewModelScope.launch {
+            val sizes = MutableList<com.solerunner26.zeusreader.reader.pdf.PdfPageSize?>(count) { null }
+            for (i in 0 until count) {
+                sizes[i] = active.pageSize(i)
+                if (i < 3 || i % 25 == 0 || i == count - 1) _pageSizes.value = sizes.toList()
+            }
+        }
+    }
+
+    /** Whole page at [widthPx] (white background), for the viewer's own cache. */
+    suspend fun renderPageImage(pageIndex: Int, widthPx: Int, heightPx: Int): Bitmap? =
+        session?.renderRegion(pageIndex, widthPx, heightPx, 0f, 0f, 1f, 1f)
+
+    /** Sharp zoom tile: part of a page (fractions) at [outW]×[outH]. */
+    suspend fun renderPageRegion(pageIndex: Int, outW: Int, outH: Int, left: Float, top: Float, right: Float, bottom: Float): Bitmap? =
+        session?.renderRegion(pageIndex, outW, outH, left, top, right, bottom)
+
+    /** Letters of a page with positions (cached for the last 16 pages). */
+    suspend fun pageText(pageIndex: Int): com.solerunner26.zeusreader.reader.pdf.PdfPageText {
+        synchronized(textCache) { textCache[pageIndex] }?.let { return it }
+        val text = session?.pageText(pageIndex) ?: return com.solerunner26.zeusreader.reader.pdf.PdfPageText(emptyList())
+        synchronized(textCache) { textCache[pageIndex] = text }
+        return text
+    }
+
+    /** Search marks for any page of the current search. */
+    suspend fun searchMarksOn(pageIndex: Int): List<NormalizedSearchQuad> {
+        val q = _activeQuery.value
+        if (q.isBlank()) return emptyList()
+        return session?.findNormalizedSearchQuads(pageIndex, q).orEmpty()
+    }
+
+    /** The viewer scrolled to [pageIndex]: remember it without re-rendering anything. */
+    fun viewerPageChanged(pageIndex: Int, zoom: Float) {
+        val ready = _uiState.value as? PdfReaderUiState.Ready ?: return
+        if (pageIndex !in 0 until totalPages) return
+        if (ready.currentPage != pageIndex) {
+            _uiState.value = ready.copy(currentPage = pageIndex)
+            if (_translatedModeEnabled.value) translateCurrentPdfPage(forceRetranslate = false)
+        }
+        updateViewport(pageIndex, zoom, 0f, 0f)
+    }
+
+    /** Highlights pinned to exact letters, by page. */
+    val pageMarks: StateFlow<Map<Int, List<PdfMark>>> = highlights
+        .map { list -> list.mapNotNull { PdfMarkCodec.decode(it.id, it.locatorJson) }.groupBy { it.page } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** Saves a highlight on exact letters of a page, in [color]. */
+    fun addPageMark(pageIndex: Int, from: Int, to: Int, text: String, color: MarkColor) {
+        val editionId = editionIdFlow.value ?: return
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            libraryRepository.saveHighlight(
+                HighlightEntity(
+                    id = UUID.randomUUID().toString(),
+                    editionId = editionId,
+                    locatorJson = PdfMarkCodec.encode(pageIndex, minOf(from, to), maxOf(from, to), color),
+                    selectedText = text,
+                    note = "",
+                    pageNumber = pageIndex + 1,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now
+                )
+            )
+        }
+    }
+
     /** Tap-a-word bubble (Kindle-style) on the page picture. */
     val wordMeaning = WordMeaningController(viewModelScope, dictionaryRepository, translationService)
 
@@ -342,6 +428,7 @@ class PdfReaderViewModel @Inject constructor(
                         return@fold
                     }
                     outlineEntries = newSession.loadOutline()
+                    measurePages(newSession, count)
                     val saved = libraryRepository.getReadingProgress(editionId)
                     val pdfLoc = UnifiedLocator.decode(saved?.locatorJson) as? UnifiedLocator.PdfLocator
                     val initialPage = (pdfLoc?.pageIndex ?: saved?.pageIndex ?: 0).coerceIn(0, count - 1)
@@ -386,6 +473,7 @@ class PdfReaderViewModel @Inject constructor(
             lastScrollX = 0f
             lastScrollY = 0f
         }
+        _pageJumps.tryEmit(clamped)
         loadPage(clamped, lastScale, lastScrollX, lastScrollY)
     }
 
@@ -459,6 +547,7 @@ class PdfReaderViewModel @Inject constructor(
     fun search(query: String) {
         val active = session ?: return
         activeSearchQuery = query.trim()
+        _activeQuery.value = activeSearchQuery
         viewModelScope.launch {
             _isSearching.value = true
             try {
@@ -473,6 +562,7 @@ class PdfReaderViewModel @Inject constructor(
 
     fun clearSearchHighlights() {
         activeSearchQuery = ""
+        _activeQuery.value = ""
         _searchQuads.value = emptyList()
     }
 
@@ -548,48 +638,24 @@ class PdfReaderViewModel @Inject constructor(
                     }
                 )
             } else {
-                val renderResult = activeSession.renderPage(
-                    pageIndex = pageIndex,
-                    targetWidthPx = targetRenderWidthPx,
-                    autoCropMargins = currentSettings.pdfAutoCropMargins
+                // The Zeus PDF viewer draws pages itself (tiles, text, marks); here we only move the bookmark.
+                _uiState.value = PdfReaderUiState.Ready(
+                    editionId = editionId,
+                    title = currentTitle,
+                    currentPage = pageIndex,
+                    pageCount = totalPages,
+                    bitmap = null,
+                    reflowedText = null,
+                    isRenderingPage = false,
+                    initialScale = scale,
+                    initialScrollX = scrollX,
+                    initialScrollY = scrollY,
+                    outline = outlineEntries
                 )
-                renderResult.fold(
-                    onSuccess = { bitmap ->
-                        _uiState.value = PdfReaderUiState.Ready(
-                            editionId = editionId,
-                            title = currentTitle,
-                            currentPage = pageIndex,
-                            pageCount = totalPages,
-                            bitmap = bitmap,
-                            reflowedText = null,
-                            isRenderingPage = false,
-                            initialScale = scale,
-                            initialScrollX = scrollX,
-                            initialScrollY = scrollY,
-                            outline = outlineEntries
-                        )
-                        updateViewport(pageIndex, scale, scrollX, scrollY)
-                        if (_translatedModeEnabled.value) {
-                            translateCurrentPdfPage(forceRetranslate = false)
-                        }
-                    },
-                    onFailure = { err ->
-                        _uiState.value = PdfReaderUiState.Ready(
-                            editionId = editionId,
-                            title = currentTitle,
-                            currentPage = pageIndex,
-                            pageCount = totalPages,
-                            bitmap = previous?.bitmap,
-                            reflowedText = null,
-                            isRenderingPage = false,
-                            initialScale = scale,
-                            initialScrollX = scrollX,
-                            initialScrollY = scrollY,
-                            outline = outlineEntries,
-                            pageError = err.message ?: "Failed to render page"
-                        )
-                    }
-                )
+                updateViewport(pageIndex, scale, scrollX, scrollY)
+                if (_translatedModeEnabled.value) {
+                    translateCurrentPdfPage(forceRetranslate = false)
+                }
             }
         }
     }

@@ -35,6 +35,10 @@ class ReaderFeelPrefs(context: Context) {
     var pageTurnAnimation: Boolean
         get() = prefs.getBoolean("page_turn_animation", true)
         set(value) = prefs.edit().putBoolean("page_turn_animation", value).apply()
+    /** PDF layout: one long scroll (default) or one page at a time with page turns. */
+    var pdfLayout: PdfLayout
+        get() = runCatching { PdfLayout.valueOf(prefs.getString("pdf_layout", PdfLayout.SCROLL.name)!!) }.getOrDefault(PdfLayout.SCROLL)
+        set(value) = prefs.edit().putString("pdf_layout", value.name).apply()
     var pageTurnSound: Boolean
         get() = prefs.getBoolean("page_turn_sound", true)
         set(value) = prefs.edit().putBoolean("page_turn_sound", value).apply()

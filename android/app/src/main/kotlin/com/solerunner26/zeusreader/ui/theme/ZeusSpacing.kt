@@ -95,6 +95,9 @@ object ZeusSizes {
     val collectionTileHeight = 96.dp
     val calendarRing = 38.dp
     val calendarRingStroke = 3.dp
+    val selectionHandle = 22.dp
+    val selectionBarHeight = 52.dp
+    val toolbarDot = 36.dp
     val edgeZoneWidth = 64.dp
     val brightnessZoneWidth = 28.dp
     val ribbonWidth = 24.dp

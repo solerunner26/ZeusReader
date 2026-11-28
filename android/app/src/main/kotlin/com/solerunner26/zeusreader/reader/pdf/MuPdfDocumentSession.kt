@@ -48,6 +48,95 @@ interface PdfSession : ReaderEngine, AutoCloseable {
     suspend fun wordAt(pageIndex: Int, normalizedX: Float, normalizedY: Float): PdfWordHit? = null
 }
 
+/** Page size in PDF points. */
+data class PdfPageSize(val width: Float, val height: Float) {
+    val aspect: Float get() = if (height <= 0f) 0.7f else width / height
+}
+
+/** One letter on a page with its box as page fractions (0..1); [line] groups letters of one text line. */
+data class PdfTextChar(val code: Int, val left: Float, val top: Float, val right: Float, val bottom: Float, val line: Int, val block: Int)
+
+/** Every letter of a page in reading order, for on-page selection, highlights and tap-a-word. */
+data class PdfPageText(val chars: List<PdfTextChar>) {
+    /** Text of letters [from]..[to] (inclusive), with spaces between lines and blank lines between blocks. */
+    fun textBetween(from: Int, to: Int): String {
+        if (chars.isEmpty()) return ""
+        val a = from.coerceIn(0, chars.lastIndex)
+        val b = to.coerceIn(0, chars.lastIndex)
+        val sb = StringBuilder()
+        for (i in minOf(a, b)..maxOf(a, b)) {
+            val ch = chars[i]
+            if (i > minOf(a, b)) {
+                val prev = chars[i - 1]
+                if (prev.block != ch.block) sb.append("\n") else if (prev.line != ch.line && !sb.endsWith(" ") && !sb.endsWith("-")) sb.append(' ')
+                if (prev.line != ch.line && sb.endsWith("-")) sb.setLength(sb.length - 1)
+            }
+            sb.appendCodePoint(ch.code)
+        }
+        return sb.toString().replace(Regex("[ \\t]+"), " ").trim()
+    }
+
+    /** Index of the letter under (or nearest on the same line to) a point, or -1 when nothing is close. */
+    fun charAt(x: Float, y: Float, slop: Float = 0.012f): Int {
+        var best = -1
+        var bestDist = Float.MAX_VALUE
+        chars.forEachIndexed { i, c ->
+            if (y < c.top - slop || y > c.bottom + slop) return@forEachIndexed
+            val dx = when {
+                x < c.left -> c.left - x
+                x > c.right -> x - c.right
+                else -> 0f
+            }
+            val dy = when {
+                y < c.top -> c.top - y
+                y > c.bottom -> y - c.bottom
+                else -> 0f
+            }
+            val d = dx + dy * 2f
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        return if (bestDist <= slop * 3f) best else -1
+    }
+
+    /** Letter range of the word containing letter [i]. */
+    fun wordRange(i: Int): IntRange {
+        if (i !in chars.indices || !isWordCode(chars[i].code)) return IntRange.EMPTY
+        var a = i
+        var b = i
+        while (a > 0 && chars[a - 1].line == chars[i].line && isWordCode(chars[a - 1].code)) a--
+        while (b < chars.lastIndex && chars[b + 1].line == chars[i].line && isWordCode(chars[b + 1].code)) b++
+        return a..b
+    }
+
+    /** One box per line covering letters [from]..[to] — what a selection or highlight paints. */
+    fun lineBoxes(from: Int, to: Int): List<NormalizedSearchQuad> {
+        if (chars.isEmpty()) return emptyList()
+        val a = minOf(from, to).coerceIn(0, chars.lastIndex)
+        val b = maxOf(from, to).coerceIn(0, chars.lastIndex)
+        return (a..b).groupBy { chars[it].line }.values.map { idx ->
+            NormalizedSearchQuad(idx.minOf { chars[it].left }, idx.minOf { chars[it].top }, idx.maxOf { chars[it].right }, idx.maxOf { chars[it].bottom })
+        }
+    }
+
+    /** Sentence around letter [i] (for quotes and translation). */
+    fun sentenceAt(i: Int): String {
+        if (i !in chars.indices) return ""
+        val blockIdx = chars[i].block
+        val first = chars.indexOfFirst { it.block == blockIdx }
+        val last = chars.indexOfLast { it.block == blockIdx }
+        val blockText = textBetween(first, last)
+        val prefix = textBetween(first, i).length
+        return MuPdfDocumentSession.sentenceAround(blockText, (prefix - 1).coerceAtLeast(0))
+    }
+
+    companion object {
+        fun isWordCode(c: Int): Boolean = Character.isLetterOrDigit(c) || c == '\''.code || c == 0x2019 || c == '-'.code
+    }
+}
+
 /** A word found on a PDF page by [PdfSession.wordAt]; [bounds] are page fractions. */
 data class PdfWordHit(
     val word: String,
@@ -253,6 +342,105 @@ class MuPdfDocumentSession(
                 }
             }
         }
+
+    /** Size of one page in points (cheap; loads only that page's bounds). */
+    suspend fun pageSize(pageIndex: Int): PdfPageSize? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val doc = document ?: return@withLock null
+            val count = if (cachedPageCount >= 0) cachedPageCount else doc.countPages()
+            if (pageIndex < 0 || pageIndex >= count) return@withLock null
+            val page = doc.loadPage(pageIndex)
+            try {
+                val b = page.bounds
+                PdfPageSize(max(1f, b.x1 - b.x0), max(1f, b.y1 - b.y0))
+            } catch (t: Throwable) {
+                null
+            } finally {
+                runCatching { page.destroy() }
+            }
+        }
+    }
+
+    /**
+     * Renders only part of a page (fractions [left]..[right], [top]..[bottom]) into an [outW]×[outH] bitmap —
+     * used for sharp zoom tiles. Not cached: the viewer keeps its own tiles.
+     */
+    suspend fun renderRegion(pageIndex: Int, outW: Int, outH: Int, left: Float, top: Float, right: Float, bottom: Float): Bitmap? =
+        withContext(Dispatchers.IO) {
+            if (outW <= 0 || outH <= 0 || right <= left || bottom <= top) return@withContext null
+            if (outW.toLong() * outH * 4 > maxSinglePageBytes) return@withContext null
+            mutex.withLock {
+                val doc = document ?: return@withLock null
+                val count = if (cachedPageCount >= 0) cachedPageCount else doc.countPages()
+                if (pageIndex < 0 || pageIndex >= count) return@withLock null
+                val page = doc.loadPage(pageIndex)
+                var device: AndroidDrawDevice? = null
+                try {
+                    val b = page.bounds
+                    val w = max(1f, b.x1 - b.x0)
+                    val h = max(1f, b.y1 - b.y0)
+                    val scale = outW / (w * (right - left))
+                    val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    val ctm = Matrix(scale, scale).translate(-(b.x0 + left * w), -(b.y0 + top * h))
+                    device = AndroidDrawDevice(bitmap, 0, 0, 0, 0, outW, outH)
+                    page.run(device, ctm, Cookie())
+                    device.close()
+                    bitmap
+                } catch (oom: OutOfMemoryError) {
+                    null
+                } catch (t: Throwable) {
+                    null
+                } finally {
+                    runCatching { device?.destroy() }
+                    runCatching { page.destroy() }
+                }
+            }
+        }
+
+    /** Every letter of a page with its position (page fractions), in reading order. */
+    suspend fun pageText(pageIndex: Int): PdfPageText = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val doc = document ?: return@withLock PdfPageText(emptyList())
+            val count = if (cachedPageCount >= 0) cachedPageCount else doc.countPages()
+            if (pageIndex < 0 || pageIndex >= count) return@withLock PdfPageText(emptyList())
+            val page = doc.loadPage(pageIndex)
+            var sText: com.artifex.mupdf.fitz.StructuredText? = null
+            try {
+                val b = page.bounds
+                val w = max(1f, b.x1 - b.x0)
+                val h = max(1f, b.y1 - b.y0)
+                sText = page.toStructuredText()
+                val out = ArrayList<PdfTextChar>()
+                var lineNo = 0
+                (sText.blocks ?: emptyArray()).forEachIndexed { blockNo, block ->
+                    block.lines?.forEach { line ->
+                        line.chars?.forEach { ch ->
+                            val r = ch.quad.toRect()
+                            out.add(
+                                PdfTextChar(
+                                    code = ch.c,
+                                    left = ((r.x0 - b.x0) / w).coerceIn(0f, 1f),
+                                    top = ((r.y0 - b.y0) / h).coerceIn(0f, 1f),
+                                    right = ((r.x1 - b.x0) / w).coerceIn(0f, 1f),
+                                    bottom = ((r.y1 - b.y0) / h).coerceIn(0f, 1f),
+                                    line = lineNo,
+                                    block = blockNo
+                                )
+                            )
+                        }
+                        lineNo++
+                    }
+                }
+                PdfPageText(out)
+            } catch (t: Throwable) {
+                PdfPageText(emptyList())
+            } finally {
+                runCatching { sText?.destroy() }
+                runCatching { page.destroy() }
+            }
+        }
+    }
 
     override suspend fun wordAt(pageIndex: Int, normalizedX: Float, normalizedY: Float): PdfWordHit? =
         withContext(Dispatchers.IO) {
