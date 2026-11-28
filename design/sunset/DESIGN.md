@@ -50,6 +50,23 @@ paper card, bottom toolbar: Contents · Translate · Dictionary · Listen · App
 Highlights · Highlight detail · Card studio · Words (Quiz A–D + flip review) · Quiz result celebration · Stats + badges ·
 Me (profile hub) · Settings (Day/Night switch, theme packs) · Help (FAQ accordion) · Offline packs · Online books.
 
+## Reading features (v0.9, owner-requested)
+- **Tap a word** (EPUB, PDF page picture, PDF text view): a meaning bubble opens beside the word and points at it —
+  meaning, Hindi/Gujarati gloss, हिन्दी/ગુજરાતી chips, then Translate sentence · ❝ Save sentence as quote · Save to Words ·
+  Full dictionary. Any tap outside (or Back) closes it. Long-press still selects text.
+- **Translate**: one switch (हिन्दी | ગુજરાતી), the chapter reads in that language, tap a sentence to see the English.
+  First use downloads the pack once with a clear message; failures say "Try again". Extra settings live under Options.
+- **Quotes** (was "Highlights"): quote cards = deep pack gradient + the book title huge and blurred behind + quote +
+  "— Author" + title + "READ MORE · ZEUSREADER". Collections are tiles; "Share collection" sends every card at once
+  (WhatsApp etc.). Save sheet shows the live card with Save / Save & share.
+- **Page turns**: the old page folds over its spine (left edge for next, right edge for back) with a paper sound panned
+  right→left for next and left→right for back. Off for E-ink / Reduce motion; both switchable in Appearance.
+- **Online books**: results grouped per book; Download asks EPUB / PDF / Best available; falls back to the best readable
+  format; auto-downloads when the server is ready. Page shows only work in progress; History (with Clear) keeps the rest.
+- **Reading calendar** (Stats): each date in a ring that fills with minutes read (full glowing ring = goal), time under
+  the date, month total + goal days on top.
+- **Library**: grouped by genre by default, genre chips, compact 3-across cover tiles (toggle for bigger tiles).
+
 ## Rules
 No raw `Color(0x…)` / `.dp` / `.sp` outside `ui/theme/` (enforced by `ZeusTokenGuardTest`). Text ≥ 7:1 on canvas
 and cards, accent text ≥ 4.5:1. Hindi/Gujarati never clip at font scale 2.0. Never decorate the reading page.

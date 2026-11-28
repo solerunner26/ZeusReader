@@ -292,7 +292,7 @@ fun MainNavigation(
                             add(ActivityItem("Today's goal reached", "${stats.todayMinutes} minutes read. Nice work!", Tone.Ok, Icons.Rounded.TrackChanges) { backStack.add(StreakRoute) })
                         }
                         if (stats.dueVocabWords > 0) add(ActivityItem("${stats.dueVocabWords} words are ready to review", "A quick quiz keeps them fresh.", Tone.Info, Icons.Rounded.Translate) { goTab(VocabularyRoute) })
-                        if (stats.totalPassages > 0) add(ActivityItem("${stats.totalPassages} highlights saved", "Revisit them or turn one into a card.", Tone.Rose, Icons.Rounded.AutoAwesome) { backStack.add(PassagesRoute) })
+                        if (stats.totalPassages > 0) add(ActivityItem("${stats.totalPassages} quotes saved", "Share a collection as cards on WhatsApp.", Tone.Rose, Icons.Rounded.AutoAwesome) { backStack.add(PassagesRoute) })
                         if (stats.booksInProgress > 0) add(ActivityItem("${stats.booksInProgress} books in progress", "Pick up where you left off.", Tone.Accent, Icons.AutoMirrored.Rounded.MenuBook) { goTab(LibraryRoute) })
                         add(ActivityItem("Find something new", "Search open catalogues and download to your phone.", Tone.Ok, Icons.Rounded.Download) { backStack.add(OnlineRoute) })
                     }

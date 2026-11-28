@@ -60,6 +60,9 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSizes
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import kotlinx.coroutines.launch
 import com.solerunner26.zeusreader.R
 import com.solerunner26.zeusreader.data.local.ImageBookPageEntity
 import java.io.File
@@ -82,6 +85,24 @@ fun ImageBookReaderScreen(
 
     val safeIndex = if (pages.isEmpty()) 0 else currentIndex.coerceIn(0, pages.lastIndex)
     val currentPage = pages.getOrNull(safeIndex)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val feel = remember(context) { ReaderFeelPrefs(context) }
+    val pageTurn = rememberPageTurnState()
+    val turnSounds = rememberPageTurnSounds()
+    val pageLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val animationAllowed = pageTurnAnimationAllowed(true)
+    val turn: (Boolean) -> Unit = { forward ->
+        val can = if (forward) safeIndex + 1 < pages.size else safeIndex > 0
+        if (can) {
+            scope.launch {
+                val snap = if (animationAllowed && feel.pageTurnAnimation && pageTurn.snapshot == null) runCatching { pageLayer.toImageBitmap() }.getOrNull() else null
+                if (forward) viewModel.nextPage() else viewModel.previousPage()
+                if (feel.pageTurnSound) turnSounds.play(forward)
+                pageTurn.play(snap, forward)
+            }
+        }
+    }
 
     ReaderFrame(
         title = title,
@@ -100,8 +121,8 @@ fun ImageBookReaderScreen(
             labelFor = { i -> pages.getOrNull(i)?.displayName ?: "Page ${i + 1}" },
             onJump = { i -> viewModel.selectPage(i) }
         ) else null,
-        onPrevious = viewModel::previousPage,
-        onNext = viewModel::nextPage,
+        onPrevious = { turn(false) },
+        onNext = { turn(true) },
         canGoPrevious = safeIndex > 0,
         canGoNext = safeIndex + 1 < pages.size,
         modifier = modifier
@@ -138,28 +159,38 @@ fun ImageBookReaderScreen(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                AsyncImage(
-                    model = File(currentPage.localPath),
-                    contentDescription = currentPage.displayName,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
+                Box(
+                    Modifier
                         .fillMaxSize()
-                        .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY)
-                )
+                        .drawWithContent {
+                            pageLayer.record { this@drawWithContent.drawContent() }
+                            drawLayer(pageLayer)
+                        }
+                ) {
+                    AsyncImage(
+                        model = File(currentPage.localPath),
+                        contentDescription = currentPage.displayName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY)
+                    )
+                }
+                PageTurnOverlay(pageTurn)
                 if (scale <= 1.05f) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .width(ZeusSizes.edgeZoneWidth)
                             .fillMaxHeight()
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = viewModel::previousPage)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { turn(false) })
                     )
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .width(ZeusSizes.edgeZoneWidth)
                             .fillMaxHeight()
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = viewModel::nextPage)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { turn(true) })
                     )
                 }
             }

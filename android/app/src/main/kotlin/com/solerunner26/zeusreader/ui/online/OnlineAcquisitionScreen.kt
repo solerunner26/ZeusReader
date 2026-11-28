@@ -30,6 +30,14 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import com.solerunner26.zeusreader.sync.TransferJobDto
+import com.solerunner26.zeusreader.ui.components.TextAction
+import com.solerunner26.zeusreader.ui.components.ZeusChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +72,11 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 
 /**
  * Online Books (SLUM connector UI). Layout only — all behaviour stays in [OnlineAcquisitionViewModel].
+ *
+ * Search → results grouped per book → "Download" asks for the format (EPUB / PDF / best available). The
+ * asked-for format is used when the book has it, otherwise the best format ZeusReader can read. Once the
+ * server has the file it downloads to the phone by itself. The page only shows what is in progress;
+ * searches and finished/failed transfers live under History, which has a Clear button.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -76,14 +89,53 @@ fun OnlineAcquisitionScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val history = remember(context) { OnlineHistoryStore(context) }
+    var historyVersion by remember { mutableStateOf(0) }
     var showPairingDialog by remember { mutableStateOf(false) }
     var showServerSettings by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var pairingJsonInput by remember { mutableStateOf("") }
     var tokenVisible by remember { mutableStateOf(false) }
+    var formatFor by remember { mutableStateOf<BookGroup?>(null) }
+    val autoDownloadKeys = remember { mutableStateListOf<String>() }
+    var searchedThisVisit by remember { mutableStateOf(false) }
 
     val colors = ZeusTheme.colors
     val type = ZeusTheme.type
+    val cleared = remember(historyVersion) { history.clearedJobIds() }
+    val active = state.transfers.filter { isActiveTransfer(it) && it.job_id !in cleared }
+    val finished = state.transfers.filter { !isActiveTransfer(it) && it.job_id !in cleared }
+    val books = remember(state.searchResults) { groupBooks(state.searchResults) }
+    val search = {
+        if (!state.isSearching && state.query.isNotBlank()) {
+            history.addQuery(state.query)
+            historyVersion++
+            searchedThisVisit = true
+            viewModel.searchOnline()
+        }
+    }
+
+    // Finished downloads go to History.
+    LaunchedEffect(state.downloadHistory) {
+        state.downloadHistory.forEach { history.addEntry(it, "In your Library") }
+        if (state.downloadHistory.isNotEmpty()) historyVersion++
+    }
+    // Books you asked for download to the phone as soon as the server has them.
+    LaunchedEffect(state.transfers, state.activeProgressPercent) {
+        if (state.activeProgressPercent != null) return@LaunchedEffect
+        state.transfers.firstOrNull { it.idempotency_key in autoDownloadKeys && it.state == "ReadyOnServer" }?.let { job ->
+            autoDownloadKeys.remove(job.idempotency_key)
+            viewModel.downloadToPhone(job)
+        }
+    }
+    // While the server is still fetching, check back every few seconds.
+    val waiting = active.any { it.state == "Queued" || it.state == "Downloading" }
+    LaunchedEffect(waiting) {
+        while (waiting) {
+            kotlinx.coroutines.delay(POLL_MS)
+            viewModel.checkServerAndLoad()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize().statusBarsPadding()) {
         ZeusTopBar(
@@ -95,7 +147,7 @@ fun OnlineAcquisitionScreen(
             },
             onBack = onBack
         ) {
-            CircleIconButton(Icons.Rounded.History, "Download history", { showHistorySheet = true })
+            CircleIconButton(Icons.Rounded.History, "History", { showHistorySheet = true }, badge = finished.isNotEmpty())
             CircleIconButton(Icons.Rounded.Tune, "Server settings", { showServerSettings = !showServerSettings })
         }
 
@@ -111,19 +163,17 @@ fun OnlineAcquisitionScreen(
                     ZeusTextField(
                         value = state.query,
                         onValueChange = viewModel::updateQuery,
-                        placeholder = "Title, author or ISBN",
+                        placeholder = "Book title, author or ISBN",
                         leadingIcon = Icons.Rounded.Search,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (!state.isSearching && state.query.isNotBlank()) viewModel.searchOnline()
-                        }),
+                        keyboardActions = KeyboardActions(onSearch = { search() }),
                         modifier = Modifier.fillMaxWidth()
                     )
                     PrimaryButton(
                         label = if (state.isSearching) "Searching…" else "Search online",
                         icon = Icons.Rounded.Search,
                         leadingIcon = true,
-                        onClick = viewModel::searchOnline,
+                        onClick = search,
                         enabled = !state.isSearching && state.query.isNotBlank(),
                         height = ZeusSpacing.secondaryButtonHeight + ZeusSpacing.xs,
                         modifier = Modifier.fillMaxWidth()
@@ -190,47 +240,26 @@ fun OnlineAcquisitionScreen(
                 }
             }
 
-            state.statusMessage?.let { msg ->
+            state.statusMessage?.takeIf { searchedThisVisit || state.activeActionLabel != null || state.isConnected == false }?.let { msg ->
                 item(key = "status") {
                     Text(msg, style = type.caption, color = colors.muted)
                 }
             }
 
-            if (state.searchResults.isNotEmpty()) {
-                item(key = "results_header") { SectionHeader(title = "Editions found · ${state.searchResults.size}") }
-                itemsIndexed(state.searchResults, key = { idx, item -> "${idx}_${item.idempotency_key}" }) { _, item ->
-                    val isQueuingThis = state.queuingKey == item.idempotency_key
-                    SectionCard {
-                        MenuRow(
-                            title = item.title,
-                            subtitle = "${item.authors.joinToString()} · ${item.source}",
-                            icon = Icons.Rounded.MenuBook
-                        ) {
-                            Eyebrow(text = item.format, accent = true)
-                        }
-                        PrimaryButton(
-                            label = if (isQueuingThis) "Queuing… ${state.activeElapsedSeconds}s" else "Queue to server",
-                            icon = Icons.Rounded.Download,
-                            leadingIcon = true,
-                            onClick = { viewModel.queueDownload(item) },
-                            enabled = state.queuingKey == null && state.activeProgressPercent == null,
-                            height = ZeusSpacing.secondaryButtonHeight,
-                            shine = false,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            if (state.transfers.isNotEmpty()) {
-                item(key = "transfers_header") { SectionHeader(title = "Transfers · ${state.transfers.size}") }
-                itemsIndexed(state.transfers, key = { idx, job -> "${idx}_${job.job_id}" }) { _, job ->
+            if (active.isNotEmpty()) {
+                item(key = "transfers_header") { SectionHeader(title = "In progress · ${active.size}") }
+                itemsIndexed(active, key = { idx, job -> "${idx}_${job.job_id}" }) { _, job ->
                     SectionCard {
                         MenuRow(
                             title = job.title,
-                            subtitle = "${job.state} · ${job.progress_percent}% · ${job.format.uppercase()}",
+                            subtitle = "${transferLabel(job)} · ${job.format.uppercase()}",
                             icon = Icons.Rounded.Download
-                        )
+                        ) {
+                            CircleIconButton(Icons.Rounded.Close, "Remove from this page", {
+                                history.clearJobs(listOf(job.job_id))
+                                historyVersion++
+                            })
+                        }
                         ZeusLinearProgress(progress = job.progress_percent / 100f)
                         Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
                             if (job.state == "NeedsBrowser" && !job.browser_url.isNullOrBlank()) {
@@ -240,24 +269,61 @@ fun OnlineAcquisitionScreen(
                                     onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, job.browser_url.toUri())) }
                                 )
                             }
-                            when {
-                                job.state == "ReadyOnServer" -> {
-                                    val isDownloading = state.activeProgressPercent != null
-                                    PrimaryButton(
-                                        label = if (isDownloading) "Downloading ${state.activeProgressPercent}%" else "Download to phone",
-                                        icon = Icons.Rounded.Download,
-                                        leadingIcon = true,
-                                        onClick = { viewModel.downloadToPhone(job) },
-                                        enabled = !isDownloading,
-                                        height = ZeusSpacing.secondaryButtonHeight,
-                                        shine = false,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                job.state == "Failed" || job.state == "Cancelled" ->
-                                    SecondaryButton("Retry", { viewModel.retryTransfer(job.job_id) }, icon = Icons.Rounded.Refresh)
-                                else ->
-                                    SecondaryButton("Cancel", { viewModel.cancelTransfer(job.job_id) }, icon = Icons.Rounded.Cancel, danger = true)
+                            if (job.state == "ReadyOnServer") {
+                                val isDownloading = state.activeProgressPercent != null
+                                PrimaryButton(
+                                    label = if (isDownloading) "Downloading ${state.activeProgressPercent}%" else "Download to phone",
+                                    icon = Icons.Rounded.Download,
+                                    leadingIcon = true,
+                                    onClick = { viewModel.downloadToPhone(job) },
+                                    enabled = !isDownloading,
+                                    height = ZeusSpacing.secondaryButtonHeight,
+                                    shine = false,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                SecondaryButton("Cancel", { viewModel.cancelTransfer(job.job_id) }, icon = Icons.Rounded.Cancel, danger = true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (books.isNotEmpty()) {
+                item(key = "results_header") { SectionHeader(title = "Books found · ${books.size}") }
+                itemsIndexed(books, key = { idx, book -> "${idx}_${book.key}" }) { _, book ->
+                    val busy = state.queuingKey != null && book.editions.any { it.idempotency_key == state.queuingKey }
+                    SectionCard {
+                        MenuRow(
+                            title = book.title,
+                            subtitle = book.authors.joinToString().ifBlank { "Unknown author" },
+                            icon = Icons.Rounded.MenuBook
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                            book.formats.forEach { f ->
+                                Eyebrow(text = if (isReadableFormat(f)) f.uppercase() else "${f.uppercase()} (can't open)", accent = isReadableFormat(f))
+                            }
+                        }
+                        PrimaryButton(
+                            label = if (busy) "Asking the server… ${state.activeElapsedSeconds}s" else "Download",
+                            icon = Icons.Rounded.Download,
+                            leadingIcon = true,
+                            onClick = { formatFor = book },
+                            enabled = state.queuingKey == null && state.activeProgressPercent == null && book.editions.any { isReadableFormat(it.format) },
+                            height = ZeusSpacing.secondaryButtonHeight,
+                            shine = false,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            } else if (!state.isSearching && active.isEmpty()) {
+                item(key = "recent") {
+                    val recent = remember(historyVersion) { history.recentQueries() }
+                    if (recent.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+                            Eyebrow("Search again")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                                recent.take(6).forEach { q -> ZeusChip(q, false, { viewModel.updateQuery(q) }, outline = true) }
                             }
                         }
                     }
@@ -266,21 +332,77 @@ fun OnlineAcquisitionScreen(
         }
     }
 
+    formatFor?.let { book ->
+        var choice by remember(book.key) { mutableStateOf(history.preferredFormat) }
+        val pick = pickEdition(book.editions, choice)
+        ZeusBottomSheet(onDismissRequest = { formatFor = null }, title = "Which format?", subtitle = book.title) {
+            FormatChoice.entries.forEach { option ->
+                val has = option.ext == null || book.formats.contains(option.ext)
+                val fallback = pickEdition(book.editions, option)
+                MenuRow(
+                    title = option.label,
+                    subtitle = when {
+                        option.ext == null -> fallback?.let { "Gets ${it.edition.format.uppercase()}, the best one ZeusReader can open" } ?: "No readable format found"
+                        has -> "Available"
+                        fallback != null -> "Not found — ${fallback.edition.format.uppercase()} will be downloaded instead"
+                        else -> "Not found"
+                    },
+                    icon = if (choice == option) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    onClick = { choice = option }
+                )
+            }
+            PrimaryButton(
+                label = pick?.let { "Download ${it.edition.format.uppercase()}" } ?: "Nothing ZeusReader can open",
+                icon = Icons.Rounded.Download,
+                leadingIcon = true,
+                enabled = pick != null,
+                onClick = {
+                    val chosen = pick ?: return@PrimaryButton
+                    history.preferredFormat = choice
+                    autoDownloadKeys.add(chosen.edition.idempotency_key)
+                    viewModel.queueDownload(chosen.edition)
+                    formatFor = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+
     if (showHistorySheet) {
+        val queries = remember(historyVersion) { history.recentQueries() }
+        val entries = remember(historyVersion) { history.entries() }
         ZeusBottomSheet(
             onDismissRequest = { showHistorySheet = false },
-            title = "Download history",
-            subtitle = "${state.downloadHistory.size} this session"
+            title = "History",
+            subtitle = "Searches and finished downloads",
+            headerAction = {
+                TextAction("Clear", {
+                    history.clearAll(finished.map { it.job_id } + state.downloadHistory.map { it.job_id })
+                    historyVersion++
+                })
+            }
         ) {
-            if (state.downloadHistory.isEmpty()) {
-                Text(
-                    "No books downloaded in this session yet. Downloaded books appear directly in your Library.",
-                    style = type.body,
-                    color = colors.muted
-                )
-            } else {
-                state.downloadHistory.forEach { h ->
-                    MenuRow(title = h.title, subtitle = "${h.format.uppercase()} · ${h.source} · ${h.state}", icon = Icons.Rounded.MenuBook)
+            if (queries.isEmpty() && entries.isEmpty() && finished.isEmpty()) {
+                Text("Nothing here yet. Books you download appear directly in your Library.", style = type.body, color = colors.muted)
+            }
+            if (queries.isNotEmpty()) {
+                Eyebrow("Searches")
+                queries.forEach { q ->
+                    MenuRow(title = q, icon = Icons.Rounded.Search, chevron = true, onClick = {
+                        viewModel.updateQuery(q)
+                        showHistorySheet = false
+                    })
+                }
+            }
+            if (entries.isNotEmpty() || finished.isNotEmpty()) {
+                Eyebrow("Downloads")
+                entries.forEach { e -> MenuRow(title = e.title, subtitle = "${e.format.uppercase()} · ${e.state}", icon = Icons.Rounded.MenuBook) }
+                finished.forEach { job ->
+                    MenuRow(title = job.title, subtitle = "${job.format.uppercase()} · ${transferLabel(job)}", icon = Icons.Rounded.Download) {
+                        if (job.state == "Failed" || job.state == "Cancelled") {
+                            SecondaryButton("Retry", { viewModel.retryTransfer(job.job_id); showHistorySheet = false }, icon = Icons.Rounded.Refresh)
+                        }
+                    }
                 }
             }
         }
@@ -306,4 +428,16 @@ fun OnlineAcquisitionScreen(
             )
         }
     }
+}
+
+private const val POLL_MS = 6_000L
+
+private fun transferLabel(job: TransferJobDto): String = when (job.state) {
+    "Queued" -> "Waiting on the server"
+    "Downloading" -> "Server is fetching · ${job.progress_percent}%"
+    "ReadyOnServer" -> "Ready to download"
+    "NeedsBrowser" -> "Needs one step in the browser"
+    "Failed" -> job.error_message?.let { "Failed · $it" } ?: "Failed"
+    "Cancelled" -> "Cancelled"
+    else -> job.state
 }

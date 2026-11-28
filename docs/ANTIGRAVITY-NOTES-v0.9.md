@@ -1,0 +1,30 @@
+# Notes for Antigravity — v0.9.0 (branch `claude/jolly-cori-h91uzt`)
+
+The owner approved three small changes outside `ui/` for this release. Everything else is in `ui/` and `Navigation.kt`.
+No change to the SLUM connector, relay, sync, Room schema, importer, dictionary/ or the EPUB engine.
+
+## 1. `ml/MlKitTranslationService.kt` — translation was effectively broken
+- **Before:** every sentence created a new ML Kit translator and checked/downloaded the model, so a chapter took minutes.
+- **Now:** one warm `Translator` per language, model check/download once (mutex, 3-minute timeout).
+- Two new interface methods with default bodies, so existing fakes still compile:
+  - `isLanguageReady(target)`
+  - `translateManyFromEnglish(texts, target)`
+
+## 2. `translation/TranslatedReadingEngine.kt` — failures were cached forever
+- **Before:** a failed sentence (offline, model missing) was stored in the cache as its English text, forever.
+- **Now:**
+  - Translation runs as one batch (server first if preferred, then on-device).
+  - Failed sentences are shown in English and counted in `TranslatedPassageResult.failedCount` (default 0).
+  - A passage is cached only when every sentence succeeded.
+- The `ON_DEVICE_MLKIT` engine id was bumped `mlkit_v1` → `mlkit_v2`, so old poisoned cache rows are ignored.
+- Test added: `failedSentencesAreShownInEnglishButNeverCached`.
+
+## 3. `reader/pdf/MuPdfDocumentSession.kt` — new read-only `wordAt()`
+- `PdfSession.wordAt(pageIndex, nx, ny)` (default `null`) returns the word under a page point, with its sentence and normalized bounds.
+- Used by the tap-a-word bubble. Existing functions are unchanged.
+- `sentenceAround()` was added to the companion object and is unit-tested.
+
+## Online books (UI only)
+- `OnlineAcquisitionScreen` now groups results per book, asks for the format and auto-downloads when ready.
+- It keeps its own history and cleared-records list in SharedPreferences `zeus_online_history` (see `ui/online/OnlineFormats.kt`).
+- The ViewModel is unchanged. If the connector later supports format filtering on the server, `pickEdition()` is the place to hook in.

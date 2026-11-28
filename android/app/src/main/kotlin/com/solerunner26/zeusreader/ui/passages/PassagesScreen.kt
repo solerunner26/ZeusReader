@@ -3,6 +3,17 @@ package com.solerunner26.zeusreader.ui.passages
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Share
+import com.solerunner26.zeusreader.ui.components.PrimaryButton
+import com.solerunner26.zeusreader.ui.theme.neonBorder
+import com.solerunner26.zeusreader.ui.theme.pressScale
+import com.solerunner26.zeusreader.ui.theme.rememberAccentBrush
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +92,9 @@ fun PassagesScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val hue = com.solerunner26.zeusreader.ui.theme.LocalZeusPalette.current.hueAngle
     LaunchedEffect(viewModel) {
         viewModel.lastDeletedId.collect { deletedId ->
             val result = snackbarHostState.showSnackbar("Highlight deleted", actionLabel = "Undo", duration = SnackbarDuration.Short)
@@ -106,6 +120,13 @@ fun PassagesScreen(
         },
         onOpenPassage = onOpenPassage,
         onCreateCard = onCreateCard,
+        onShareQuotes = { ids, collection ->
+            val picked = uiState.passages.filter { it.passage.id in ids }.map { it.passage }
+            scope.launch {
+                runCatching { shareQuoteCards(context, picked.map { it.toQuoteShare(uiState.books) }, hue, collection) }
+                picked.forEach { viewModel.incrementShareCount(it.id) }
+            }
+        },
         modifier = modifier
     )
 }
@@ -129,7 +150,8 @@ internal fun PassagesContent(
     onOpenPassage: (String) -> Unit,
     onCreateCard: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onShareQuotes: (ids: List<String>, collectionName: String?) -> Unit = { _, _ -> }
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
@@ -145,21 +167,28 @@ internal fun PassagesContent(
         Column(Modifier.fillMaxSize()) {
             if (selecting) {
                 ZeusTopBar("${uiState.selectedIds.size} selected") {
+                    CircleIconButton(Icons.Rounded.Share, "Share selected quotes", { onShareQuotes(uiState.selectedIds.toList(), null); onClearSelection() })
                     CircleIconButton(Icons.AutoMirrored.Rounded.DriveFileMove, "Move to collection", { showMoveDialog = true })
                     CircleIconButton(Icons.Rounded.DeleteOutline, "Delete selected", onDeleteSelected, tint = c.rose)
                     CircleIconButton(Icons.Rounded.Close, "Cancel selection", onClearSelection)
                 }
             } else {
-                ZeusTopBar("Highlights", subtitle = "${uiState.passages.size} saved passages", onBack = onBack) {
-                    CircleIconButton(Icons.Rounded.Search, "Search highlights", { showSearch = !showSearch })
+                ZeusTopBar("Quotes", subtitle = "${plural(uiState.passages.size, "quote")} · ${plural(uiState.folders.size, "collection")}", onBack = onBack) {
+                    CircleIconButton(Icons.Rounded.Search, "Search quotes", { showSearch = !showSearch })
                     Box {
-                        CircleIconButton(Icons.Rounded.Add, "New highlight or collection", { showAddMenu = true }, filled = true)
+                        CircleIconButton(Icons.Rounded.Add, "New quote or collection", { showAddMenu = true }, filled = true)
                         DropdownMenu(expanded = showAddMenu, onDismissRequest = { showAddMenu = false }, shape = ZeusShapes.card, containerColor = c.card) {
-                            DropdownMenuItem(leadingIcon = { Icon(Icons.Rounded.FormatQuote, null, tint = c.accentInk) }, text = { Text("New highlight", style = type.label, color = c.ink) }, onClick = { showAddMenu = false; showNewPassageDialog = true })
+                            DropdownMenuItem(leadingIcon = { Icon(Icons.Rounded.FormatQuote, null, tint = c.accentInk) }, text = { Text("Type a quote", style = type.label, color = c.ink) }, onClick = { showAddMenu = false; showNewPassageDialog = true })
                             DropdownMenuItem(leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null, tint = c.accentInk) }, text = { Text("New collection", style = type.label, color = c.ink) }, onClick = { showAddMenu = false; showNewFolderDialog = true })
                         }
                     }
                 }
+            }
+            val selectedFolder = uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }
+            val collectionName = when (uiState.selectedFolderId) {
+                null -> "All quotes"
+                PassagesViewModel.UNSORTED_FOLDER_KEY -> "Unsorted"
+                else -> selectedFolder?.name ?: "Collection"
             }
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -168,44 +197,55 @@ internal fun PassagesContent(
             ) {
                 if (showSearch && !selecting) {
                     item(key = "search") {
-                        ZeusTextField(uiState.searchQuery, onSearchQueryChange, placeholder = "Search highlights, notes, tags", leadingIcon = Icons.Rounded.Search, modifier = Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter))
+                        ZeusTextField(uiState.searchQuery, onSearchQueryChange, placeholder = "Search quotes, notes, tags", leadingIcon = Icons.Rounded.Search, modifier = Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter))
                     }
                 }
-                item(key = "hero") {
-                    GradientCard(Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter), padding = PaddingValues(ZeusSpacing.none)) {
-                        Box(Modifier.fillMaxWidth().heightIn(min = ZeusSizes.mascotMedium + ZeusSpacing.sm)) {
-                            BoltMascot(ZeusSizes.mascotMedium, Modifier.align(Alignment.BottomEnd).offset(x = ZeusSpacing.xs, y = ZeusSpacing.sm))
-                            Column(Modifier.fillMaxWidth(0.64f).padding(ZeusSpacing.gutter), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
-                                Eyebrow("Your best lines", color = c.onAccent)
-                                Text("${uiState.passages.size} highlights in ${uiState.folders.size} collections", style = type.headline, color = c.onAccent)
-                                Text("Long-press to select. Turn any line into a share card.", style = type.caption, color = c.onAccent.copy(alpha = 0.88f))
+                item(key = "collections") {
+                    Column(verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+                        Eyebrow("Collections", modifier = Modifier.padding(horizontal = ZeusSpacing.gutter))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = ZeusSpacing.gutter),
+                            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+                        ) {
+                            item(key = "all") { CollectionTile("All quotes", uiState.totalCount(), uiState.selectedFolderId == null) { onSelectFolder(null) } }
+                            items(uiState.folders, key = { it.id }) { f ->
+                                CollectionTile(f.name, uiState.countIn(f.id), uiState.selectedFolderId == f.id) { onSelectFolder(f.id) }
                             }
+                            item(key = "unsorted") {
+                                CollectionTile("Unsorted", uiState.countIn(null), uiState.selectedFolderId == PassagesViewModel.UNSORTED_FOLDER_KEY) { onSelectFolder(PassagesViewModel.UNSORTED_FOLDER_KEY) }
+                            }
+                            item(key = "new") { NewCollectionTile { showNewFolderDialog = true } }
                         }
                     }
                 }
-                item(key = "folders") {
-                    ZeusChipRow {
-                        ZeusChip("All", uiState.selectedFolderId == null, { onSelectFolder(null) })
-                        ZeusChip("Unsorted", uiState.selectedFolderId == PassagesViewModel.UNSORTED_FOLDER_KEY, { onSelectFolder(PassagesViewModel.UNSORTED_FOLDER_KEY) })
-                        uiState.folders.forEach { f -> ZeusChip(f.name, uiState.selectedFolderId == f.id, { onSelectFolder(f.id) }, icon = Icons.Rounded.AutoAwesome) }
-                    }
-                }
-                uiState.folders.firstOrNull { it.id == uiState.selectedFolderId }?.let { folder ->
-                    item(key = "dissolve") {
-                        Row(Modifier.padding(horizontal = ZeusSpacing.gutter)) {
-                            SecondaryButton("Delete collection “${folder.name}”", { onDeleteFolder(folder.id) }, icon = Icons.Rounded.DeleteOutline, danger = true)
+                item(key = "collection_actions") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+                    ) {
+                        PrimaryButton(
+                            "Share “$collectionName”",
+                            { onShareQuotes(uiState.passages.map { it.passage.id }, collectionName) },
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Share,
+                            leadingIcon = true,
+                            enabled = uiState.passages.isNotEmpty()
+                        )
+                        if (selectedFolder != null) {
+                            CircleIconButton(Icons.Rounded.DeleteOutline, "Delete collection ${selectedFolder.name}", { onDeleteFolder(selectedFolder.id) }, tint = c.rose)
                         }
+                        CircleIconButton(Icons.AutoMirrored.Rounded.Sort, "Sort: ${uiState.sortMode.label}", {
+                            onSortMode(PassageSortMode.entries[(uiState.sortMode.ordinal + 1) % PassageSortMode.entries.size])
+                        })
                     }
-                }
-                item(key = "sort") {
-                    ZeusSegmented(PassageSortMode.entries.map { it.label }, PassageSortMode.entries.indexOf(uiState.sortMode), { onSortMode(PassageSortMode.entries[it]) }, Modifier.padding(horizontal = ZeusSpacing.gutter))
                 }
                 if (uiState.passages.isEmpty()) {
                     item(key = "empty") {
                         EmptyState(
-                            title = "No highlights yet",
-                            message = "In the reader, pick a line and tap Save — it lands here, ready to share as a card.",
-                            actionLabel = "Add a highlight",
+                            title = "No quotes here yet",
+                            message = "While reading, tap any word and press ❝ to keep its sentence — or long-press to select a passage and tap Save quote.",
+                            actionLabel = "Type a quote",
                             onAction = { showNewPassageDialog = true },
                             modifier = Modifier.padding(horizontal = ZeusSpacing.gutter)
                         )
@@ -213,15 +253,15 @@ internal fun PassagesContent(
                 } else {
                     itemsIndexed(uiState.passages, key = { _, it -> it.passage.id }) { i, item ->
                         val folderName = uiState.folders.firstOrNull { it.id == item.passage.folderId }?.name ?: "Unsorted"
-                        val bookTitle = uiState.books.firstOrNull { it.editionId == item.passage.editionId }?.title
-                        HighlightCard(
+                        QuoteItem(
                             item = item,
+                            quote = item.passage.toQuoteShare(uiState.books),
                             folderName = folderName,
-                            bookTitle = bookTitle,
                             isSelected = item.passage.id in uiState.selectedIds,
                             onClick = { if (selecting) onToggleSelection(item.passage.id) else onOpenPassage(item.passage.id) },
                             onLongClick = { onToggleSelection(item.passage.id) },
-                            onShareCard = { onCreateCard(item.passage.id) },
+                            onShare = { onShareQuotes(listOf(item.passage.id), null) },
+                            onEditCard = { onCreateCard(item.passage.id) },
                             onDelete = { onSoftDelete(item.passage.id) },
                             modifier = Modifier.padding(horizontal = ZeusSpacing.gutter).staggerIn(i)
                         )
@@ -251,42 +291,85 @@ internal fun PassagesContent(
     }
 }
 
+private fun plural(n: Int, word: String) = if (n == 1) "1 $word" else "$n ${word}s"
+
+private fun PassagesUiState.totalCount(): Int? =
+    if (folderCounts.isNotEmpty()) folderCounts.values.sum() else if (selectedFolderId == null && searchQuery.isBlank()) passages.size else null
+
+private fun PassagesUiState.countIn(folderId: String?): Int? =
+    if (folderCounts.isNotEmpty()) folderCounts[folderId] ?: 0
+    else if (selectedFolderId == null && searchQuery.isBlank()) passages.count { it.passage.folderId == folderId } else null
+
+@Composable
+private fun CollectionTile(name: String, count: Int?, selected: Boolean, onClick: () -> Unit) {
+    val c = ZeusTheme.colors
+    val type = ZeusTheme.type
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(ZeusSizes.collectionTileWidth, ZeusSizes.collectionTileHeight)
+            .pressScale(source)
+            .neonBorder(selected, ZeusShapes.card)
+            .clip(ZeusShapes.card)
+            .background(if (selected) rememberAccentBrush() else androidx.compose.ui.graphics.SolidColor(c.card))
+            .clickable(source, indication = androidx.compose.material3.ripple(), role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
+            .padding(ZeusSpacing.md)
+    ) {
+        Icon(Icons.Rounded.FormatQuote, null, tint = if (selected) c.onAccent else c.accentInk, modifier = Modifier.size(ZeusSizes.iconMd))
+        Column(Modifier.align(Alignment.BottomStart)) {
+            Text(name, style = type.label, color = if (selected) c.onAccent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (count != null) Text(if (count == 1) "1 quote" else "$count quotes", style = type.caption, color = if (selected) c.onAccent.copy(alpha = 0.85f) else c.muted, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun NewCollectionTile(onClick: () -> Unit) {
+    val c = ZeusTheme.colors
+    Column(
+        Modifier
+            .size(ZeusSizes.collectionTileHeight, ZeusSizes.collectionTileHeight)
+            .clip(ZeusShapes.card)
+            .background(c.tint)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(ZeusSpacing.sm),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs, Alignment.CenterVertically)
+    ) {
+        Icon(Icons.Rounded.Add, null, tint = c.accentInk, modifier = Modifier.size(ZeusSizes.iconMd))
+        Text("New", style = ZeusTheme.type.label, color = c.accentInk, maxLines = 1)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HighlightCard(
+private fun QuoteItem(
     item: PassageWithTags,
+    quote: QuoteShare,
     folderName: String,
-    bookTitle: String?,
     isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onShareCard: () -> Unit,
+    onShare: () -> Unit,
+    onEditCard: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
     ZeusCard(modifier.fillMaxWidth(), selected = isSelected, padding = PaddingValues(ZeusSpacing.none)) {
+        Box(Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLongClick)) {
+            QuoteCardPreview(quote, maxLines = 5)
+        }
         Row(
-            Modifier
-                .fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(start = ZeusSpacing.cardPadding, top = ZeusSpacing.mdPlus, bottom = ZeusSpacing.mdPlus, end = ZeusSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+            Modifier.fillMaxWidth().padding(start = ZeusSpacing.cardPadding, end = ZeusSpacing.xs, top = ZeusSpacing.xs, bottom = ZeusSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-                Text("“${item.passage.text}”", style = type.quote, color = c.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xsPlus)) {
-                    Box(Modifier.size(ZeusSpacing.sm).clip(ZeusShapes.circle).background(c.accent))
-                    val src = listOfNotNull(bookTitle, item.passage.chapterTitle?.takeIf { it.isNotBlank() && it != bookTitle }, item.passage.pageLabel?.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { "Manual highlight" }
-                    Text(if (isSelected) "Selected · $folderName" else "$src · $folderName", style = type.caption, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
-                CircleIconButton(Icons.Rounded.AddPhotoAlternate, "Make a share card", onShareCard, tint = c.accentInk)
-                CircleIconButton(Icons.Rounded.DeleteOutline, "Delete highlight", onDelete, tint = c.muted)
-            }
+            val meta = listOfNotNull(if (isSelected) "Selected" else folderName, item.passage.pageLabel?.takeIf { it.isNotBlank() }).joinToString(" · ")
+            Text(meta, style = type.caption, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            CircleIconButton(Icons.Rounded.Share, "Share quote card", onShare, tint = c.accentInk)
+            CircleIconButton(Icons.Rounded.Palette, "Change card style", onEditCard, tint = c.muted)
+            CircleIconButton(Icons.Rounded.DeleteOutline, "Delete quote", onDelete, tint = c.muted)
         }
     }
 }

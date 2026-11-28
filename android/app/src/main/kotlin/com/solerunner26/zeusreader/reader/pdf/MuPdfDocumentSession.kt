@@ -43,7 +43,17 @@ interface PdfSession : ReaderEngine, AutoCloseable {
     suspend fun loadOutline(): List<PdfOutlineEntry>
     suspend fun searchText(query: String, maxHits: Int = 50): List<PdfSearchHit>
     suspend fun findNormalizedSearchQuads(pageIndex: Int, query: String): List<NormalizedSearchQuad> = emptyList()
+
+    /** Word under a point given as fractions (0..1) of the page, with its sentence; null on blank space. */
+    suspend fun wordAt(pageIndex: Int, normalizedX: Float, normalizedY: Float): PdfWordHit? = null
 }
+
+/** A word found on a PDF page by [PdfSession.wordAt]; [bounds] are page fractions. */
+data class PdfWordHit(
+    val word: String,
+    val sentence: String,
+    val bounds: NormalizedSearchQuad
+)
 
 /**
  * MuPDF-backed PDF renderer with:
@@ -244,6 +254,59 @@ class MuPdfDocumentSession(
             }
         }
 
+    override suspend fun wordAt(pageIndex: Int, normalizedX: Float, normalizedY: Float): PdfWordHit? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val doc = document ?: return@withLock null
+                val count = if (cachedPageCount >= 0) cachedPageCount else doc.countPages()
+                if (pageIndex < 0 || pageIndex >= count) return@withLock null
+                val page = doc.loadPage(pageIndex)
+                var sText: com.artifex.mupdf.fitz.StructuredText? = null
+                try {
+                    val bounds = page.bounds
+                    val w = max(1f, bounds.x1 - bounds.x0)
+                    val h = max(1f, bounds.y1 - bounds.y0)
+                    val px = bounds.x0 + normalizedX * w
+                    val py = bounds.y0 + normalizedY * h
+                    sText = page.toStructuredText()
+                    for (block in sText.blocks ?: emptyArray()) {
+                        val lines = block.lines ?: continue
+                        for (line in lines) {
+                            val chars = line.chars ?: continue
+                            val hit = chars.indexOfFirst { ch ->
+                                val r = ch.quad.toRect()
+                                px >= r.x0 - WORD_HIT_SLOP && px <= r.x1 + WORD_HIT_SLOP && py >= r.y0 - WORD_HIT_SLOP && py <= r.y1 + WORD_HIT_SLOP
+                            }
+                            if (hit < 0 || !isWordChar(chars[hit].c)) continue
+                            var a = hit
+                            var b = hit
+                            while (a > 0 && isWordChar(chars[a - 1].c)) a--
+                            while (b < chars.lastIndex && isWordChar(chars[b + 1].c)) b++
+                            val word = (a..b).joinToString("") { String(Character.toChars(chars[it].c)) }
+                            val rects = (a..b).map { chars[it].quad.toRect() }
+                            val box = NormalizedSearchQuad(
+                                left = ((rects.minOf { it.x0 } - bounds.x0) / w).coerceIn(0f, 1f),
+                                top = ((rects.minOf { it.y0 } - bounds.y0) / h).coerceIn(0f, 1f),
+                                right = ((rects.maxOf { it.x1 } - bounds.x0) / w).coerceIn(0f, 1f),
+                                bottom = ((rects.maxOf { it.y1 } - bounds.y0) / h).coerceIn(0f, 1f)
+                            )
+                            val lineTexts = lines.map { l -> l.chars?.joinToString("") { ch -> String(Character.toChars(ch.c)) }?.trim().orEmpty() }
+                            val prefix = lines.takeWhile { it !== line }.indices.sumOf { lineTexts[it].length + 1 } +
+                                chars.take(a).joinToString("") { String(Character.toChars(it.c)) }.trimStart().length
+                            val blockText = lineTexts.joinToString(" ")
+                            return@withLock PdfWordHit(word, sentenceAround(blockText, prefix), box)
+                        }
+                    }
+                    null
+                } catch (t: Throwable) {
+                    null
+                } finally {
+                    runCatching { sText?.destroy() }
+                    runCatching { page.destroy() }
+                }
+            }
+        }
+
     override fun close() {
         cache.evictAll()
         runCatching { document?.destroy() }
@@ -274,6 +337,23 @@ class MuPdfDocumentSession(
         }
 
         /** Joins wrapped PDF lines while de-hyphenating line-break word splits cleanly. */
+        private const val WORD_HIT_SLOP = 1.5f
+
+        private fun isWordChar(c: Int): Boolean =
+            Character.isLetterOrDigit(c) || c == '\''.code || c == 0x2019 || c == '-'.code
+
+        /** Sentence of [text] that contains [offset] (ends at . ! ? or the Devanagari danda). */
+        fun sentenceAround(text: String, offset: Int): String {
+            if (text.isBlank()) return ""
+            val at = offset.coerceIn(0, text.length)
+            val stops = setOf('.', '!', '?', '\u0964')
+            var a = at
+            while (a > 0 && text[a - 1] !in stops) a--
+            var z = at
+            while (z < text.length && text[z] !in stops) z++
+            return text.substring(a, minOf(text.length, z + 1)).replace(Regex("\\s+"), " ").trim().take(700)
+        }
+
         fun dehyphenateLines(lines: List<String>): String {
             if (lines.isEmpty()) return ""
             val sb = StringBuilder()

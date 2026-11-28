@@ -200,4 +200,27 @@ class TranslatedReadingTest {
         assertEquals(TranslationEnginePreference.PREFER_PRIVATE_SERVER.engineIdVersion, serverResult.engineIdVersion)
         assertTrue(serverResult.pairs.single().translatedText.startsWith("SARVAM["))
     }
+
+    @Test
+    fun failedSentencesAreShownInEnglishButNeverCached() = runTest {
+        val dao = database.libraryDao()
+        var online = false
+        val flaky = object : TranslationService by countingMlKitService {
+            override suspend fun translateFromEnglish(text: String, target: StudyTargetLanguage): Result<String> =
+                if (online) Result.success("HI[$text]") else Result.failure(IllegalStateException("model not downloaded"))
+
+            override suspend fun translateManyFromEnglish(texts: List<String>, target: StudyTargetLanguage): List<String?> =
+                texts.map { translateFromEnglish(it, target).getOrNull() }
+        }
+        val engine = TranslatedReadingEngine(dao, flaky)
+        val offline = engine.translatePassage("ed-f", "sha-f", "p0", "Reading is a gift.", StudyTargetLanguage.HINDI, TranslationEnginePreference.ON_DEVICE_MLKIT)
+        assertEquals(1, offline.failedCount)
+        assertEquals("Reading is a gift.", offline.pairs.single().translatedText)
+
+        online = true
+        val retried = engine.translatePassage("ed-f", "sha-f", "p0", "Reading is a gift.", StudyTargetLanguage.HINDI, TranslationEnginePreference.ON_DEVICE_MLKIT)
+        assertFalse(retried.fromCache)
+        assertEquals(0, retried.failedCount)
+        assertTrue(retried.pairs.single().translatedText.startsWith("HI["))
+    }
 }

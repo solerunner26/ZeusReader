@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -135,6 +136,22 @@ class EpubReaderViewModel @Inject constructor(
         }
     }
 
+    /** Tap-a-word bubble (Kindle-style). */
+    val wordMeaning = WordMeaningController(viewModelScope, dictionaryRepository, translationService)
+
+    fun showWord(tap: WordTap) = wordMeaning.show(tap.word, tap.sentence, _targetLanguage.value)
+
+    fun setWordLanguage(lang: StudyTargetLanguage) {
+        _targetLanguage.value = lang
+        wordMeaning.setLanguage(lang)
+    }
+
+    fun saveTappedWord(tap: WordTap) {
+        val lookup = wordMeaning.state.value.lookup ?: return
+        saveLookupToVocabulary(lookup, _targetLanguage.value, tap.sentence)
+        wordMeaning.markSaved()
+    }
+
     /** Listen: plain text of the section currently on screen. */
     suspend fun currentSectionPlainText(): String =
         runCatching { session?.extractSectionPlainText(latestLocator?.href?.toString()).orEmpty() }.getOrDefault("")
@@ -184,7 +201,7 @@ class EpubReaderViewModel @Inject constructor(
     private val _targetLanguage = MutableStateFlow(StudyTargetLanguage.HINDI)
     val targetLanguage: StateFlow<StudyTargetLanguage> = _targetLanguage.asStateFlow()
 
-    private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.INTERLINEAR)
+    private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
     private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
@@ -192,6 +209,10 @@ class EpubReaderViewModel @Inject constructor(
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
     val translatedPassage: StateFlow<TranslatedPassageResult?> = _translatedPassage.asStateFlow()
+
+    /** Whether the chosen language's on-device pack is on the phone (null = not checked yet). */
+    private val _packReady = MutableStateFlow<Boolean?>(null)
+    val packReady: StateFlow<Boolean?> = _packReady.asStateFlow()
 
     private val _isTranslatingPassage = MutableStateFlow(false)
     val isTranslatingPassage: StateFlow<Boolean> = _isTranslatingPassage.asStateFlow()
@@ -293,6 +314,12 @@ class EpubReaderViewModel @Inject constructor(
             translateCurrentChapter(forceRetranslate = false)
         }
     }
+
+    /** Title, author and cover of the open book (for quote cards). */
+    val bookInfo: StateFlow<com.solerunner26.zeusreader.data.local.LibraryBookSummary?> = editionIdFlow
+        .filterNotNull()
+        .flatMapLatest { id -> libraryRepository.observeLibrarySummaries().map { list -> list.firstOrNull { it.editionId == id } } }
+        .stateIn(scope = viewModelScope, started = SharingStarted.WhileSubscribed(5_000), initialValue = null)
 
     val passageFolders: StateFlow<List<PassageFolderEntity>> = passageRepository.activeFolders
         .stateIn(
@@ -427,6 +454,7 @@ class EpubReaderViewModel @Inject constructor(
         val sectionId = href ?: "epub_section_0"
         viewModelScope.launch {
             _isTranslatingPassage.value = true
+            _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
             try {
                 val sectionText = active.extractSectionPlainText(href)
                 if (sectionText.isBlank()) {

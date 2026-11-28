@@ -72,12 +72,12 @@ internal fun StatsContent(state: ReadingStatsUiState, onBack: () -> Unit, modifi
         Badge("Bookworm · 10 books", state.totalBooks, 10) { CrownArtifact(ZeusSizes.artifactSmall) },
         Badge("On fire · 30-day streak", state.currentStreakDays, 30) { FlameArtifact(ZeusSizes.artifactSmall) },
         Badge("Word collector · 50 words", state.totalVocabWords, 50) { CrownArtifact(ZeusSizes.artifactSmall) },
-        Badge("Highlighter · 25 highlights", state.totalPassages, 25) { FlameArtifact(ZeusSizes.artifactSmall) },
+        Badge("Quote keeper · 25 quotes", state.totalPassages, 25) { FlameArtifact(ZeusSizes.artifactSmall) },
         Badge("Marathon · 20 hours read", state.totalMinutes / 60, 20) { TrophyArtifact(ZeusSizes.artifactSmall, float = false) }
     )
     Column(modifier.fillMaxSize().statusBarsPadding()) {
         val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-        ZeusTopBar("Your ${today.month.getDisplayName(TextStyle.FULL, locale)}", subtitle = "Reading stats & badges", onBack = onBack)
+        ZeusTopBar("Reading calendar", subtitle = "Your ${today.month.getDisplayName(TextStyle.FULL, locale)} · stats & badges", onBack = onBack)
         Column(
             Modifier
                 .fillMaxSize()
@@ -87,22 +87,17 @@ internal fun StatsContent(state: ReadingStatsUiState, onBack: () -> Unit, modifi
                 .testTag("stats_screen"),
             verticalArrangement = Arrangement.spacedBy(ZeusSpacing.section)
         ) {
-            ZeusCard(Modifier.fillMaxWidth().staggerIn(0)) {
-                Box(Modifier.fillMaxWidth().radialGlow(c.glow, 0.5f).padding(vertical = ZeusSpacing.sm), contentAlignment = Alignment.Center) {
-                    ProgressRing(monthProgress) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("${(monthProgress * 100).toInt().coerceAtMost(999)}%", style = type.number, color = c.ink)
-                            Text("of ${monthGoal / 60} h goal", style = type.caption, color = c.muted)
-                        }
-                    }
-                }
-            }
+            ReadingCalendar(
+                dailyMinutes = state.dailyMinutes,
+                dailyGoalMinutes = state.dailyGoalMinutes,
+                modifier = Modifier.staggerIn(0)
+            )
             ZeusCard(Modifier.fillMaxWidth().staggerIn(1)) {
                 MenuRow("Time read this month", icon = Icons.Rounded.Schedule, value = minutesLabel(state.monthMinutes))
                 ZeusDivider()
                 MenuRow("Books in progress", icon = Icons.AutoMirrored.Rounded.MenuBook, tone = Tone.Info, value = "${state.booksInProgress} of ${state.totalBooks}")
                 ZeusDivider()
-                MenuRow("Highlights saved", icon = Icons.Rounded.AutoAwesome, tone = Tone.Rose, value = "${state.totalPassages}")
+                MenuRow("Quotes saved", icon = Icons.Rounded.AutoAwesome, tone = Tone.Rose, value = "${state.totalPassages}")
                 ZeusDivider()
                 MenuRow("Words collected", icon = Icons.Rounded.Translate, tone = Tone.Ok, value = "${state.totalVocabWords} · ${state.dueVocabWords} due")
             }

@@ -60,6 +60,7 @@ object ZeusSizes {
     val coverSmallHeight = 90.dp
     val coverShelfWidth = 92.dp
     val gridCoverMin = 148.dp
+    val gridCoverCompact = 100.dp
     val heroMinHeight = 178.dp
     val heroMascot = 132.dp
     val mascotLarge = 176.dp
@@ -86,6 +87,14 @@ object ZeusSizes {
     val playButton = 76.dp
     val skipButton = 56.dp
     val wordCardMinHeight = 300.dp
+    val wordBubbleWidth = 316.dp
+    val wordBubbleMaxHeight = 340.dp
+    val wordBubbleGap = 8.dp
+    val quoteCardMinHeight = 168.dp
+    val collectionTileWidth = 150.dp
+    val collectionTileHeight = 96.dp
+    val calendarRing = 38.dp
+    val calendarRingStroke = 3.dp
     val edgeZoneWidth = 64.dp
     val brightnessZoneWidth = 28.dp
     val ribbonWidth = 24.dp

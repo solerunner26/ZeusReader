@@ -37,7 +37,9 @@ data class ReadingStatsUiState(
     /** Monday..Sunday of the current week: true when the reader was active that day. */
     val weekActive: List<Boolean> = List(7) { false },
     val todayIndex: Int = 0,
-    val displayName: String = ""
+    val displayName: String = "",
+    /** Minutes read on each day (for the reading calendar). */
+    val dailyMinutes: Map<LocalDate, Int> = emptyMap()
 ) {
     val goalProgress: Float get() = if (dailyGoalMinutes <= 0) 0f else (todayMinutes.toFloat() / dailyGoalMinutes).coerceIn(0f, 1f)
     val goalReached: Boolean get() = todayMinutes >= dailyGoalMinutes && dailyGoalMinutes > 0
@@ -93,7 +95,8 @@ class StatsViewModel @Inject constructor(
                     totalMinutes = (time.values.sum() / 60L).toInt(),
                     weekActive = (0 until 7).map { monday.plusDays(it.toLong()) in activeDates },
                     todayIndex = today.dayOfWeek.value - 1,
-                    displayName = profile.displayName
+                    displayName = profile.displayName,
+                    dailyMinutes = time.mapValues { (it.value / 60L).toInt() }.filterValues { it > 0 }
                 )
             }.collect { _uiState.value = it }
         }

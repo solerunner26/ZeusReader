@@ -19,6 +19,8 @@ import androidx.compose.material.icons.rounded.TextIncrease
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -184,6 +186,8 @@ internal fun TypographyPanelContent(
             )
         }
 
+        PageTurnSettings()
+
         SectionCard(title = "One-handed") {
             SwitchRow("Focus ribbon", focusRibbon, onToggleFocusRibbon, subtitle = "Three bright lines, the rest dimmed")
             ZeusDivider()
@@ -211,3 +215,16 @@ internal fun TypographyPanelContent(
     }
 }
 
+/** Page-turn feel: the paper fold animation and the left/right page sound. */
+@Composable
+private fun PageTurnSettings() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val feel = androidx.compose.runtime.remember(context) { ReaderFeelPrefs(context) }
+    var animation by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnAnimation) }
+    var sound by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnSound) }
+    SectionCard(title = "Page turns") {
+        SwitchRow("Page-turn animation", animation, { animation = it; feel.pageTurnAnimation = it }, subtitle = "The page folds over like paper (off on E-ink and with Reduce motion)")
+        ZeusDivider()
+        SwitchRow("Page-turn sound", sound, { sound = it; feel.pageTurnSound = it }, subtitle = "A soft paper sound, from the right for next and from the left for back")
+    }
+}

@@ -1,0 +1,160 @@
+package com.solerunner26.zeusreader.ui.passages
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.content.FileProvider
+import com.solerunner26.zeusreader.data.local.LibraryBookSummary
+import com.solerunner26.zeusreader.data.local.PassageEntity
+import com.solerunner26.zeusreader.ui.theme.ZeusPack
+import com.solerunner26.zeusreader.ui.theme.ZeusPalette
+import com.solerunner26.zeusreader.ui.theme.ZeusShapes
+import com.solerunner26.zeusreader.ui.theme.ZeusSizes
+import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
+import com.solerunner26.zeusreader.ui.theme.ZeusTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+/** One quote ready to become a share card. */
+data class QuoteShare(
+    val text: String,
+    val bookTitle: String,
+    val author: String,
+    val language: String,
+    val coverPath: String? = null
+)
+
+/** The library book a saved quote came from (reader saves use the edition id, manual ones the work id). */
+fun bookForPassage(passage: PassageEntity, books: List<LibraryBookSummary>): LibraryBookSummary? =
+    books.firstOrNull { it.editionId == passage.editionId } ?: books.firstOrNull { it.workId == passage.bookId || it.editionId == passage.bookId }
+
+fun PassageEntity.toQuoteShare(books: List<LibraryBookSummary>): QuoteShare {
+    val book = bookForPassage(this, books)
+    return QuoteShare(
+        text = text,
+        bookTitle = book?.title ?: chapterTitle.orEmpty(),
+        author = book?.authors.orEmpty(),
+        language = language,
+        coverPath = book?.coverPath
+    )
+}
+
+/** Plain-text version that travels with the images (WhatsApp shows it as the caption). */
+fun quoteShareText(quotes: List<QuoteShare>, collectionName: String? = null): String = buildString {
+    if (collectionName != null) appendLine("📚 $collectionName — ${quotes.size} quotes I loved").appendLine()
+    quotes.take(10).forEach { q ->
+        append("“").append(q.text.trim()).append("”")
+        val by = listOf(q.author, q.bookTitle).filter { it.isNotBlank() }.joinToString(", ")
+        if (by.isNotBlank()) append("\n— ").append(by)
+        appendLine().appendLine()
+    }
+    append("Read more every day with ZeusReader")
+}
+
+/**
+ * Renders each quote as a 4:5 card (book title blurred behind, author and title in the footer) and opens
+ * the Android share sheet: one image + caption for a single quote, all images for a collection.
+ */
+suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Float, collectionName: String? = null) {
+    if (quotes.isEmpty()) return
+    val uris: List<Uri> = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
+        dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > STALE_CARD_MS }?.forEach { it.delete() }
+        quotes.take(MAX_CARDS_PER_SHARE).mapIndexed { i, q ->
+            val cover = q.coverPath?.takeIf { File(it).exists() }?.let {
+                runCatching { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 2 }) }.getOrNull()
+            }
+            val card = renderShareCardBitmap(context, q.text, q.bookTitle, q.author, q.language, hue, CardStyle.TITLE_BLUR, CardSize.PORTRAIT_4_5, cover).bitmap
+            val file = File(dir, "zeus_quote_${System.currentTimeMillis()}_$i.jpg")
+            FileOutputStream(file).use { card.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            card.recycle()
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }
+    }
+    val text = quoteShareText(quotes, collectionName)
+    val intent = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uris.first())
+        }
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/jpeg"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        }
+    }.apply {
+        putExtra(Intent.EXTRA_TEXT, text)
+        clipData = ClipData.newRawUri("ZeusReader quotes", uris.first()).also { clip ->
+            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+        }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(Intent.createChooser(intent, if (uris.size == 1) "Share quote" else "Share ${uris.size} quotes"))
+}
+
+private const val MAX_CARDS_PER_SHARE = 30
+private const val STALE_CARD_MS = 24 * 60 * 60 * 1000L
+
+/**
+ * In-app look of a quote card (same idea as the shared image): deep gradient from the theme pack, the
+ * book title large and blurred in the background, the quote, then "— Author" and the title.
+ */
+@Composable
+fun QuoteCardPreview(quote: QuoteShare, modifier: Modifier = Modifier, maxLines: Int = 6) {
+    val pack = ZeusTheme.colors.pack
+    val type = ZeusTheme.type
+    val bg = Brush.linearGradient(listOf(ZeusPalette.obsidian, pack.g1))
+    Box(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = ZeusSizes.quoteCardMinHeight)
+            .clip(ZeusShapes.card)
+            .background(bg)
+    ) {
+        Text(
+            quote.bookTitle.ifBlank { "ZeusReader" }.uppercase(),
+            style = type.hero.copy(fontWeight = FontWeight.ExtraBold),
+            color = Color.White.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.34f else 0.12f),
+            maxLines = 3,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier
+                .matchParentSize()
+                .rotate(-8f)
+                .padding(ZeusSpacing.sm)
+                .blur(ZeusSpacing.sm)
+        )
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.30f)))
+        Column(Modifier.fillMaxWidth().padding(ZeusSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+            Text("❝", style = type.display, color = pack.g2)
+            Text(quote.text, style = type.quote, color = Color.White, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+            if (quote.author.isNotBlank()) {
+                Text("— ${quote.author}", style = type.label, color = Color.White.copy(alpha = 0.94f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(quote.bookTitle.ifBlank { "Your highlights" }, style = type.caption, color = Color.White.copy(alpha = 0.74f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}

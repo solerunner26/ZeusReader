@@ -32,7 +32,9 @@ data class PassagesUiState(
     val searchQuery: String = "",
     val selectedFolderId: String? = null, // null = All
     val sortMode: PassageSortMode = PassageSortMode.RECENT,
-    val selectedIds: Set<String> = emptySet()
+    val selectedIds: Set<String> = emptySet(),
+    /** Quotes per collection (null key = unsorted), across everything saved. */
+    val folderCounts: Map<String?, Int> = emptyMap()
 )
 
 @HiltViewModel
@@ -100,7 +102,8 @@ class PassagesViewModel @Inject constructor(
             searchQuery = query,
             selectedFolderId = folderFilter,
             sortMode = sort,
-            selectedIds = selected
+            selectedIds = selected,
+            folderCounts = allPassages.groupingBy { it.passage.folderId }.eachCount()
         )
     }.stateIn(
         scope = viewModelScope,

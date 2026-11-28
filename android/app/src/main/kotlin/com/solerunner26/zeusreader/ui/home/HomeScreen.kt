@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -131,6 +132,7 @@ fun HomeScreen(
         onOpenPrepareOffline = onOpenPrepareOffline,
         onOpenProfile = onOpenProfile,
         onOpenActivity = onOpenActivity,
+        onOpenCalendar = onOpenStats,
         modifier = modifier
     )
 }
@@ -149,7 +151,8 @@ internal fun HomeContent(
     onOpenPrepareOffline: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenActivity: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenCalendar: () -> Unit = onOpenStreak
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
@@ -196,7 +199,7 @@ internal fun HomeContent(
         }
 
         item(key = "goal") {
-            ZeusCard(modifier = Modifier.fillMaxWidth().staggerIn(2), onClick = onOpenStreak) {
+            ZeusCard(modifier = Modifier.fillMaxWidth().staggerIn(2), onClick = onOpenCalendar) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
                     Text("Today's goal", style = type.label, color = c.ink, modifier = Modifier.weight(1f))
                     if (stats.goalReached) CrownArtifact(ZeusSizes.iconLg)
@@ -235,7 +238,7 @@ internal fun HomeContent(
         item(key = "quick") {
             Row(Modifier.fillMaxWidth().staggerIn(4), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
                 QuickAction(Icons.Rounded.Add, "Import", onOpenLibrary, Modifier.weight(1f), filled = true)
-                QuickAction(Icons.Rounded.AutoAwesome, "Highlights", onOpenPassages, Modifier.weight(1f))
+                QuickAction(Icons.Rounded.FormatQuote, "Quotes", onOpenPassages, Modifier.weight(1f))
                 QuickAction(Icons.Rounded.Public, "Find books", onOpenOnline, Modifier.weight(1f))
                 QuickAction(Icons.Rounded.CloudDownload, "Offline", onOpenPrepareOffline, Modifier.weight(1f))
             }
@@ -253,7 +256,7 @@ internal fun HomeContent(
         if (featuredSparkText != null) {
             item(key = "spark") {
                 ZeusCard(Modifier.fillMaxWidth(), onClick = onOpenPassages) {
-                    Eyebrow("A highlight resurfaced")
+                    Eyebrow("A quote resurfaced")
                     Text("“$featuredSparkText”", style = type.quote, color = c.ink, maxLines = 4, overflow = TextOverflow.Ellipsis)
                 }
             }

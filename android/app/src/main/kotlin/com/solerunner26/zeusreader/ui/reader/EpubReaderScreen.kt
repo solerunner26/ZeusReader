@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
@@ -39,6 +40,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnAttach
+import androidx.core.view.drawToBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,6 +63,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
+import org.readium.r2.navigator.input.InputListener
+import org.readium.r2.navigator.input.TapEvent
 
 @Composable
 fun EpubReaderScreen(
@@ -83,10 +88,14 @@ fun EpubReaderScreen(
     val translationEnginePreference by viewModel.translationEnginePreference.collectAsStateWithLifecycle()
     val translatedPassage by viewModel.translatedPassage.collectAsStateWithLifecycle()
     val isTranslatingPassage by viewModel.isTranslatingPassage.collectAsStateWithLifecycle()
+    val packReady by viewModel.packReady.collectAsStateWithLifecycle()
     val bookGlossary by viewModel.bookGlossary.collectAsStateWithLifecycle()
     val dictionaryResult by viewModel.dictionaryResult.collectAsStateWithLifecycle()
     val sentenceTranslation by viewModel.sentenceTranslation.collectAsStateWithLifecycle()
     val passageFolders by viewModel.passageFolders.collectAsStateWithLifecycle()
+    val bookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val cardHue = ZeusTheme.colors.pack.hue
     val scope = rememberCoroutineScope()
 
     var navigatorRef by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
@@ -102,6 +111,8 @@ fun EpubReaderScreen(
     var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
     var focusRibbonEnabled by remember { mutableStateOf(false) }
     var ribbonBookmarked by remember { mutableStateOf(false) }
+    var wordTap by remember { mutableStateOf<WordTap?>(null) }
+    val wordMeaning by viewModel.wordMeaning.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(editionId, localPath) {
         viewModel.openBook(editionId = editionId, title = title, localPath = localPath)
@@ -116,9 +127,45 @@ fun EpubReaderScreen(
     DisposableEffect(Unit) {
         onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
+    // Page turns: paper fold over a snapshot of the page + left/right paper sound. Swipes are animated by
+    // the engine itself, so they only get the sound.
+    val feel = remember(context) { ReaderFeelPrefs(context) }
+    val pageTurn = rememberPageTurnState()
+    val turnSounds = rememberPageTurnSounds()
+    val animationAllowed = pageTurnAnimationAllowed(true)
+    var pageHost by remember { mutableStateOf<View?>(null) }
+    var lastOwnTurnAt by remember { mutableStateOf(0L) }
+    val turn: (Boolean) -> Unit = { forward ->
+        val nav = navigatorRef
+        if (nav != null) {
+            scope.launch {
+                wordTap = null
+                val snap = if (animationAllowed && feel.pageTurnAnimation && !translatedModeEnabled && pageTurn.snapshot == null) {
+                    pageHost?.takeIf { it.width > 0 && it.height > 0 }?.let { v -> runCatching { v.drawToBitmap().asImageBitmap() }.getOrNull() }
+                } else {
+                    null
+                }
+                lastOwnTurnAt = System.currentTimeMillis()
+                val moved = if (forward) nav.goForward(animated = snap == null) else nav.goBackward(animated = snap == null)
+                if (moved) {
+                    if (feel.pageTurnSound) turnSounds.play(forward)
+                    pageTurn.play(snap, forward)
+                }
+            }
+        }
+    }
     LaunchedEffect(navigatorRef) {
         val nav = navigatorRef ?: return@LaunchedEffect
-        nav.currentLocator.collect { locator -> viewModel.onLocatorChanged(locator) }
+        var last: Double? = null
+        nav.currentLocator.collect { locator ->
+            viewModel.onLocatorChanged(locator)
+            val now = locator.locations.totalProgression
+            val before = last
+            last = now
+            if (before != null && now != null && now != before && System.currentTimeMillis() - lastOwnTurnAt > SWIPE_SOUND_GAP_MS && feel.pageTurnSound) {
+                turnSounds.play(now > before)
+            }
+        }
     }
     // Apply Readium preferences & preserve exact passage anchor on font/theme changes
     LaunchedEffect(navigatorRef, settings) {
@@ -127,10 +174,32 @@ fun EpubReaderScreen(
         nav.submitPreferences(viewModel.toReadiumPreferences(settings))
         nav.go(anchor, animated = false)
     }
+    // Kindle-style: tap a word → meaning bubble next to it; tap anywhere else → it goes away.
+    DisposableEffect(navigatorRef) {
+        val nav = navigatorRef
+        val listener = object : InputListener {
+            override fun onTap(event: TapEvent): Boolean {
+                if (wordTap != null) {
+                    wordTap = null
+                    return true
+                }
+                if (nav == null || translatedModeEnabled) return false
+                scope.launch {
+                    val raw = runCatching { nav.evaluateJavascript(EpubWordPicker.script(event.point.x, event.point.y)) }.getOrNull()
+                    EpubWordPicker.parse(raw)?.let { tap ->
+                        wordTap = tap
+                        viewModel.showWord(tap)
+                    }
+                }
+                return true
+            }
+        }
+        nav?.addInputListener(listener)
+        onDispose { nav?.removeInputListener(listener) }
+    }
     LaunchedEffect(navigatorRef, volumeTurnEvents) {
         volumeTurnEvents.collect { delta ->
-            val nav = navigatorRef ?: return@collect
-            if (delta > 0) nav.goForward(animated = true) else nav.goBackward(animated = true)
+            if (navigatorRef != null) turn(delta > 0)
         }
     }
 
@@ -159,7 +228,7 @@ fun EpubReaderScreen(
                 listenText = currentSelectionText().ifBlank { viewModel.currentSectionPlainText() }
             }
         },
-        ReaderTool("Save highlight", Icons.Rounded.AutoAwesome, enabled = ready != null) {
+        ReaderTool("Save quote", Icons.Rounded.FormatQuote, enabled = ready != null) {
             scope.launch {
                 selectionSnippet = currentSelectionText()
                 showSavePassageSheet = true
@@ -192,8 +261,8 @@ fun EpubReaderScreen(
         progressLabel = ready?.let { "${it.currentProgressionPercent}%" } ?: "Opening…",
         tools = tools,
         jump = fly,
-        onPrevious = { navigatorRef?.goBackward(animated = true) },
-        onNext = { navigatorRef?.goForward(animated = true) },
+        onPrevious = { turn(false) },
+        onNext = { turn(true) },
         modifier = modifier,
         actions = {
             CircleIconButton(Icons.Rounded.TextFields, "Appearance", { showTypographySheet = true })
@@ -211,13 +280,13 @@ fun EpubReaderScreen(
 
             is EpubReaderUiState.Ready -> {
                 val containerId = remember { View.generateViewId() }
+                Box(Modifier.fillMaxSize().padding(vertical = ZeusSpacing.md)) {
                 AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(vertical = ZeusSpacing.md),
+                    modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         FragmentContainerView(ctx).apply {
                             id = containerId
+                            pageHost = this
                             doOnAttach {
                                 val fm = activity.supportFragmentManager
                                 val existing = fm.findFragmentById(containerId) as? EpubNavigatorFragment
@@ -245,6 +314,31 @@ fun EpubReaderScreen(
                         }
                     }
                 )
+                PageTurnOverlay(pageTurn)
+                wordTap?.let { tap ->
+                    WordBubble(
+                        tap = tap,
+                        meaning = wordMeaning,
+                        language = targetLanguage,
+                        onSelectLanguage = viewModel::setWordLanguage,
+                        onTranslateSentence = { viewModel.wordMeaning.translateSentence(targetLanguage) },
+                        onSave = { viewModel.saveTappedWord(tap) },
+                        onMore = {
+                            wordTap = null
+                            zapWord = tap.word
+                            selectionSnippet = tap.sentence
+                            viewModel.lookupWord(tap.word, tap.sentence)
+                            showDictionarySheet = true
+                        },
+                        onDismiss = { wordTap = null },
+                        onSaveQuote = {
+                            selectionSnippet = tap.sentence
+                            wordTap = null
+                            showSavePassageSheet = true
+                        }
+                    )
+                }
+                }
 
                 if (settings.edgeBrightnessSwipe) {
                     Box(
@@ -308,7 +402,8 @@ fun EpubReaderScreen(
                         onRetranslatePassage = viewModel::retranslateCurrentPassage,
                         onAddGlossaryTerm = viewModel::addGlossaryTerm,
                         onRemoveGlossaryTerm = viewModel::removeGlossaryTerm,
-                        onExitTranslatedMode = { viewModel.toggleTranslatedReadingMode(false) }
+                        onExitTranslatedMode = { viewModel.toggleTranslatedReadingMode(false) },
+                        packReady = packReady
                     )
                 }
             }
@@ -381,24 +476,28 @@ fun EpubReaderScreen(
         )
     }
     if (showSavePassageSheet) {
-        val quote = selectionSnippet.ifBlank { ready?.currentChapterTitle.orEmpty() }
+        val quote = selectionSnippet
+        val info = bookInfo
+        val quoteLang = if (translatedModeEnabled) targetLanguage.code else "en"
         SavePassageBottomSheet(
-            quotePreview = quote.ifBlank { "Select text on the page first, then tap Save highlight." },
+            quotePreview = quote.ifBlank { "Long-press to select a passage, or tap any word and press ❝ in its bubble to save that sentence." },
             folders = passageFolders,
             onCreateFolder = viewModel::createPassageFolder,
-            onSave = { folderId, note, _ ->
+            onSave = { folderId, note, share ->
                 if (quote.isNotBlank()) {
-                    viewModel.savePassage(
-                        text = quote,
-                        originalText = quote,
-                        language = if (translatedModeEnabled) targetLanguage.code else "en",
-                        folderId = folderId,
-                        note = note
-                    )
+                    viewModel.savePassage(text = quote, originalText = quote, language = quoteLang, folderId = folderId, note = note)
+                    if (share) {
+                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(quote, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
+                        scope.launch { runCatching { com.solerunner26.zeusreader.ui.passages.shareQuoteCards(context, listOf(q), cardHue) } }
+                    }
                 }
                 showSavePassageSheet = false
             },
-            onDismiss = { showSavePassageSheet = false }
+            onDismiss = { showSavePassageSheet = false },
+            bookTitle = info?.title ?: title,
+            author = info?.authors.orEmpty(),
+            language = quoteLang,
+            canSave = quote.isNotBlank()
         )
     }
 }
@@ -454,3 +553,6 @@ private fun EpubSearchBottomSheet(
         }
     }
 }
+
+/** A page change this long after our own turn came from a swipe, so it still deserves the sound. */
+private const val SWIPE_SOUND_GAP_MS = 700L

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -99,7 +100,8 @@ private fun ToolbarText(label: String, onClick: () -> Unit) {
 
 
 /**
- * Save-highlight sheet: quote preview, collection picker (+ new), note, save / save & card.
+ * Save-quote sheet: the quote as it will look on a card (author + blurred book title), a collection
+ * picker (+ new), an optional note, and Save / Save & share (straight to WhatsApp & co.).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -108,66 +110,71 @@ fun SavePassageBottomSheet(
     folders: List<PassageFolderEntity>,
     onCreateFolder: (String) -> Unit,
     onSave: (folderId: String?, note: String?, makeCard: Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    bookTitle: String = "",
+    author: String = "",
+    language: String = "en",
+    canSave: Boolean = true
 ) {
-    val colors = ZeusTheme.colors
     val type = ZeusTheme.type
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
+    var showNote by remember { mutableStateOf(false) }
     var showNewFolderInput by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
 
     ZeusBottomSheet(
         onDismissRequest = onDismiss,
-        title = "Save highlight",
-        subtitle = "Keep this line in your highlights",
+        title = "Save quote",
+        subtitle = if (canSave) "Keep it in a collection and share it as a card" else null,
         modifier = Modifier.testTag("save_passage_sheet")
     ) {
-        com.solerunner26.zeusreader.ui.components.ZeusCard(modifier = Modifier.fillMaxWidth(), selected = true, padding = androidx.compose.foundation.layout.PaddingValues(ZeusSpacing.none)) {
-            Text(
-                text = "“$quotePreview”",
-                style = type.quote,
-                color = colors.ink,
-                maxLines = 5,
-                modifier = Modifier.padding(ZeusSpacing.lg)
-            )
+        if (canSave) {
+            QuoteCardPreview(QuoteShare(quotePreview, bookTitle, author, language), maxLines = 7)
+        } else {
+            Text(quotePreview, style = type.body, color = ZeusTheme.colors.muted)
         }
-        Eyebrow(text = "Collection")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
-            ZeusChip("Unsorted", selectedFolderId == null, { selectedFolderId = null })
-            folders.forEach { folder ->
-                ZeusChip(folder.name, selectedFolderId == folder.id, { selectedFolderId = folder.id }, icon = Icons.Rounded.AutoAwesome)
+        if (canSave) {
+            Eyebrow(text = "Collection")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                ZeusChip("Unsorted", selectedFolderId == null, { selectedFolderId = null })
+                folders.forEach { folder ->
+                    ZeusChip(folder.name, selectedFolderId == folder.id, { selectedFolderId = folder.id }, icon = Icons.Rounded.AutoAwesome)
+                }
+                ZeusChip("New collection", showNewFolderInput, { showNewFolderInput = !showNewFolderInput }, icon = Icons.Rounded.Add)
+                ZeusChip("Note", showNote, { showNote = !showNote }, outline = !showNote)
             }
-            ZeusChip("New", showNewFolderInput, { showNewFolderInput = !showNewFolderInput }, icon = Icons.Rounded.Add)
-        }
-        if (showNewFolderInput) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-                ZeusTextField(value = newFolderName, onValueChange = { newFolderName = it }, label = "Collection name", modifier = Modifier.weight(1f))
+            if (showNewFolderInput) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+                    ZeusTextField(value = newFolderName, onValueChange = { newFolderName = it }, label = "Collection name", modifier = Modifier.weight(1f))
+                    SecondaryButton(
+                        label = "Create",
+                        enabled = newFolderName.isNotBlank(),
+                        onClick = {
+                            onCreateFolder(newFolderName.trim())
+                            newFolderName = ""
+                            showNewFolderInput = false
+                        }
+                    )
+                }
+            }
+            if (showNote) {
+                ZeusTextField(value = note, onValueChange = { note = it }, label = "Note (optional)", singleLine = false, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
                 SecondaryButton(
-                    label = "Create",
-                    enabled = newFolderName.isNotBlank(),
-                    onClick = {
-                        onCreateFolder(newFolderName.trim())
-                        newFolderName = ""
-                        showNewFolderInput = false
-                    }
+                    label = "Save",
+                    onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, false) },
+                    height = ZeusSpacing.primaryButtonHeight,
+                    modifier = Modifier.weight(1f)
+                )
+                PrimaryButton(
+                    label = "Save & share",
+                    icon = Icons.Rounded.Share,
+                    onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, true) },
+                    modifier = Modifier.weight(1f)
                 )
             }
-        }
-        ZeusTextField(value = note, onValueChange = { note = it }, label = "Note (optional)", singleLine = false, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
-            SecondaryButton(
-                label = "Save",
-                onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, false) },
-                height = ZeusSpacing.primaryButtonHeight,
-                modifier = Modifier.weight(1f)
-            )
-            PrimaryButton(
-                label = "Save & card",
-                icon = Icons.Rounded.AddPhotoAlternate,
-                onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, true) },
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

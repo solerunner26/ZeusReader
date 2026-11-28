@@ -1,5 +1,12 @@
 package com.solerunner26.zeusreader.ui.library
 
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ViewModule
+import androidx.compose.ui.draw.clip
+import com.solerunner26.zeusreader.ui.components.SectionHeader
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -92,7 +99,18 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 enum class ProgressFilter(val label: String) { ALL("All"), READING("Reading"), NEW("Not started"), }
 
 /** UI-side sort order. */
-enum class LibrarySort(val label: String) { RECENT("Recent"), TITLE("Title"), AUTHOR("Author") }
+enum class LibrarySort(val label: String) { GENRE("Genre"), RECENT("Recent"), TITLE("Title"), AUTHOR("Author") }
+
+/** Genre shelf of a book ("General" is shown as "Other"). */
+internal fun LibraryBookSummary.genre(): String = category.ifBlank { "General" }.let { if (it.equals("General", ignoreCase = true)) "Other" else it }
+
+/** Genres present in [books], in shelf order, with how many books each has. */
+internal fun genresOf(books: List<LibraryBookSummary>): List<Pair<String, Int>> {
+    val order = BookCoverAndMetadataExtractor.RACK_CATEGORIES
+    return books.groupingBy { it.genre() }.eachCount().toList().sortedWith(
+        compareBy<Pair<String, Int>>({ if (it.first == "Other") Int.MAX_VALUE else order.indexOf(it.first).let { i -> if (i < 0) order.size else i } }, { it.first })
+    )
+}
 
 @Composable
 fun LibraryScreen(
@@ -210,7 +228,9 @@ internal fun LibraryScreenContent(
     val type = ZeusTheme.type
     val navClearance = rememberNavClearance()
     var progressFilter by rememberSaveable { mutableStateOf(ProgressFilter.ALL) }
-    var sort by rememberSaveable { mutableStateOf(LibrarySort.RECENT) }
+    var sort by rememberSaveable { mutableStateOf(LibrarySort.GENRE) }
+    var genre by rememberSaveable { mutableStateOf("All") }
+    var compact by rememberSaveable { mutableStateOf(true) }
     var showFilters by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     val populated = uiState as? LibraryUiState.Populated
@@ -228,6 +248,7 @@ internal fun LibraryScreenContent(
             ) {
                 ScreenTitle("Library", subtitle = "$total books · $inProgress in progress", modifier = Modifier.weight(1f))
                 if (unsupportedCount > 0) CircleIconButton(Icons.Rounded.WarningAmber, "Unsupported files ($unsupportedCount)", onOpenUnsupportedFiles, tint = c.rose)
+                CircleIconButton(if (compact) Icons.Rounded.ViewModule else Icons.Rounded.GridView, if (compact) "Bigger tiles" else "Smaller tiles", { compact = !compact }, enabled = populated != null)
                 CircleIconButton(Icons.Rounded.Tune, "Filter books", { showFilters = true }, enabled = populated != null)
                 Box {
                     CircleIconButton(Icons.Rounded.MoreVert, "More library options", { menuOpen = true })
@@ -256,8 +277,9 @@ internal fun LibraryScreenContent(
                     )
                 }
                 is LibraryUiState.Populated -> {
-                    val books = remember(uiState.books, progressFilter, sort) {
+                    val books = remember(uiState.books, progressFilter, sort, genre) {
                         uiState.books
+                            .filter { genre == "All" || it.genre() == genre }
                             .filter {
                                 when (progressFilter) {
                                     ProgressFilter.ALL -> true
@@ -267,6 +289,7 @@ internal fun LibraryScreenContent(
                             }
                             .let { list ->
                                 when (sort) {
+                                    LibrarySort.GENRE -> list.sortedWith(compareBy<LibraryBookSummary> { b -> genresOf(uiState.books).indexOfFirst { it.first == b.genre() } }.thenByDescending { it.updatedAtEpochMs })
                                     LibrarySort.RECENT -> list.sortedByDescending { it.updatedAtEpochMs }
                                     LibrarySort.TITLE -> list.sortedBy { it.title.lowercase() }
                                     LibrarySort.AUTHOR -> list.sortedBy { it.authors.lowercase() }
@@ -281,7 +304,12 @@ internal fun LibraryScreenContent(
                         onSearchQueryChange = onSearchQueryChange,
                         onFilterSelected = onFilterSelected,
                         onOpenBook = onOpenBook,
-                        bottomPadding = navClearance
+                        bottomPadding = navClearance,
+                        genres = genresOf(uiState.books),
+                        genre = genre,
+                        onGenre = { genre = it },
+                        groupByGenre = sort == LibrarySort.GENRE && genre == "All",
+                        compact = compact
                     )
                 }
                 is LibraryUiState.Error -> Box(Modifier.fillMaxSize().padding(ZeusSpacing.xxl), contentAlignment = Alignment.Center) {
@@ -299,7 +327,8 @@ internal fun LibraryScreenContent(
             headerAction = {
                 TextAction("Reset", {
                     progressFilter = ProgressFilter.ALL
-                    sort = LibrarySort.RECENT
+                    sort = LibrarySort.GENRE
+                    genre = "All"
                     onFilterSelected(LibraryFormatFilter.ALL)
                     onRackSelected("All")
                 })
@@ -313,10 +342,11 @@ internal fun LibraryScreenContent(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
                 ProgressFilter.entries.forEach { ZeusChip(it.label, progressFilter == it, { progressFilter = it }, outline = progressFilter != it) }
             }
-            Eyebrow("Shelf", accent = false)
+            Eyebrow("Genre", accent = false)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
-                BookCoverAndMetadataExtractor.RACK_CATEGORIES.forEach { cat ->
-                    ZeusChip(cat, selectedRackCategory == cat, { onRackSelected(cat) }, outline = selectedRackCategory != cat)
+                ZeusChip("All", genre == "All", { genre = "All"; onRackSelected("All") }, outline = genre != "All")
+                genresOf(populated.books).forEach { (g, n) ->
+                    ZeusChip("$g · $n", genre == g, { genre = g; onRackSelected("All") }, outline = genre != g)
                 }
             }
             Eyebrow("Sort by", accent = false)
@@ -356,15 +386,20 @@ private fun LibraryGrid(
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (LibraryFormatFilter) -> Unit,
     onOpenBook: (LibraryBookSummary) -> Unit,
-    bottomPadding: Dp
+    bottomPadding: Dp,
+    genres: List<Pair<String, Int>> = emptyList(),
+    genre: String = "All",
+    onGenre: (String) -> Unit = {},
+    groupByGenre: Boolean = false,
+    compact: Boolean = false
 ) {
     val c = ZeusTheme.colors
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = ZeusSizes.gridCoverMin),
+        columns = GridCells.Adaptive(minSize = if (compact) ZeusSizes.gridCoverCompact else ZeusSizes.gridCoverMin),
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = ZeusSpacing.gutter, end = ZeusSpacing.gutter, top = ZeusSpacing.xs, bottom = bottomPadding),
-        horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) ZeusSpacing.sm else ZeusSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(if (compact) ZeusSpacing.sm else ZeusSpacing.md)
     ) {
         item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
             ZeusTextField(
@@ -394,13 +429,39 @@ private fun LibraryGrid(
                 }
             }
         }
+        if (genres.size > 1) {
+            item(key = "genres", span = { GridItemSpan(maxLineSpan) }) {
+                ZeusChipRow(contentPadding = ZeusSpacing.none) {
+                    ZeusChip("All genres", genre == "All", { onGenre("All") }, outline = genre != "All", icon = Icons.Rounded.Category)
+                    genres.forEach { (g, n) -> ZeusChip("$g · $n", genre == g, { onGenre(if (genre == g) "All" else g) }, outline = genre != g) }
+                }
+            }
+        }
         if (books.isEmpty()) {
             item(key = "none", span = { GridItemSpan(maxLineSpan) }) {
                 Text("No books match these filters.", style = ZeusTheme.type.body, color = c.muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = ZeusSpacing.huge))
             }
         } else {
-            itemsIndexed(books, key = { _, b -> b.editionId }) { i, book ->
-                LibraryBookCard(book = book, onClick = { onOpenBook(book) }, modifier = Modifier.staggerIn(i))
+            val tile: @Composable (Int, LibraryBookSummary) -> Unit = { i, book ->
+                if (compact) {
+                    LibraryBookTile(book = book, onClick = { onOpenBook(book) }, modifier = Modifier.staggerIn(i))
+                } else {
+                    LibraryBookCard(book = book, onClick = { onOpenBook(book) }, modifier = Modifier.staggerIn(i))
+                }
+            }
+            if (groupByGenre && genres.size > 1) {
+                var index = 0
+                books.groupBy { it.genre() }.forEach { (g, list) ->
+                    item(key = "genre_$g", span = { GridItemSpan(maxLineSpan) }) {
+                        SectionHeader(title = "$g · ${list.size}", modifier = Modifier.padding(top = ZeusSpacing.xs))
+                    }
+                    list.forEach { book ->
+                        val i = index++
+                        item(key = book.editionId) { tile(i, book) }
+                    }
+                }
+            } else {
+                itemsIndexed(books, key = { _, b -> b.editionId }) { i, book -> tile(i, book) }
             }
         }
     }
@@ -427,6 +488,32 @@ private fun LibraryBookCard(book: LibraryBookSummary, onClick: () -> Unit, modif
             Text(book.progressLabel(), style = type.tiny, color = c.muted, maxLines = 1)
         }
         book.knownProgress()?.let { ProgressBar(it, height = ZeusSizes.progressThin) }
+    }
+}
+
+/** Small tile: mostly cover, one-line title and a thin progress line — fits 3+ covers per row. */
+@Composable
+private fun LibraryBookTile(book: LibraryBookSummary, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = ZeusTheme.colors
+    val type = ZeusTheme.type
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(ZeusShapes.tile)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Open ${book.title}", onClick = onClick)
+            .padding(ZeusSpacing.xxs),
+        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)
+    ) {
+        BookCover(
+            title = book.title,
+            authors = book.authors,
+            format = if (book.isImageBook) "IMG" else book.primaryFormat,
+            coverPath = book.coverPath,
+            compact = true,
+            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f)
+        )
+        book.knownProgress()?.let { ProgressBar(it, height = ZeusSizes.progressThin) }
+        Text(book.title, style = type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

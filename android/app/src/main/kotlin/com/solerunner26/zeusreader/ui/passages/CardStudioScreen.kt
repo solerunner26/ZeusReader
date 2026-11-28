@@ -86,6 +86,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 enum class CardStyle(val label: String) {
+    TITLE_BLUR("Book title"),
     COVER_BLUR("Cover blur"),
     INK("Aurora"),
     PAPER("Sticker")
@@ -142,6 +143,27 @@ fun renderShareCardBitmap(
     val backdropSample: Color
 
     when (effectiveStyle) {
+        CardStyle.TITLE_BLUR -> {
+            // Deep pack gradient, the book's title set huge and blurred behind the words, soft glow.
+            val sky = ZeusPack.fromHue(hueAngle)
+            val base = Paint().apply {
+                shader = LinearGradient(0f, 0f, w * 0.4f, h.toFloat(), ZeusPalette.obsidian.toArgb(), sky.g1.copy(alpha = 1f).toArgb(), Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), base)
+            if (coverBitmap != null) {
+                val blurred = blurDownscale(coverBitmap, w, h)
+                canvas.drawBitmap(blurred, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 90 })
+            }
+            val glow = Paint().apply {
+                shader = android.graphics.RadialGradient(w * 0.85f, h * 0.12f, w * 0.8f, sky.g2.copy(alpha = 0.55f).toArgb(), Color.Transparent.toArgb(), Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), glow)
+            drawBlurredTitle(canvas, bookTitle.ifBlank { "ZeusReader" }, w, h, loadCardTypeface(context, "en-bold"))
+            canvas.drawColor(Color.Black.copy(alpha = 0.40f).toArgb())
+            textColor = Color.White
+            backdropSample = inkBg
+        }
+
         CardStyle.COVER_BLUR -> {
             val blurred = blurDownscale(coverBitmap!!, w, h)
             canvas.drawBitmap(blurred, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
@@ -202,6 +224,7 @@ fun renderShareCardBitmap(
     val padding = (w * 0.086f)
     val contentWidth = (w - 2f * padding).toInt().coerceAtLeast(100)
     val quoteMarkColor = when (effectiveStyle) {
+        CardStyle.TITLE_BLUR -> ZeusPack.fromHue(hueAngle).g2
         CardStyle.COVER_BLUR -> Color.White
         CardStyle.PAPER -> ZeusPack.fromHue(hueAngle).accentInkDay
         CardStyle.INK -> ZeusPack.fromHue(hueAngle).g2
@@ -239,21 +262,33 @@ fun renderShareCardBitmap(
     layout.draw(canvas)
     canvas.restore()
 
-    val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = textColor.copy(alpha = 0.85f).toArgb()
-        textSize = 32f
-        this.typeface = Typeface.DEFAULT_BOLD
-    }
     val authorPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = textColor.copy(alpha = 0.68f).toArgb()
-        textSize = 26f
-        this.typeface = Typeface.DEFAULT
+        color = textColor.copy(alpha = 0.94f).toArgb()
+        textSize = 36f
+        this.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    val footerY = h - padding - 44f
-    canvas.drawText(bookTitle.ifBlank { "ZeusReader" }, padding, footerY, metaPaint)
+    val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = textColor.copy(alpha = 0.74f).toArgb()
+        textSize = 28f
+        this.typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    }
+    val brandPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = textColor.copy(alpha = 0.6f).toArgb()
+        textSize = 24f
+        this.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        letterSpacing = 0.12f
+    }
+    val footerY = h - padding - 64f
+    val maxFooterW = contentWidth.toFloat()
+    fun fit(text: String, paint: TextPaint) = android.text.TextUtils.ellipsize(text, paint, maxFooterW, android.text.TextUtils.TruncateAt.END).toString()
     if (author.isNotBlank()) {
-        canvas.drawText(author, padding, footerY + 34f, authorPaint)
+        canvas.drawText(fit("— $author", authorPaint), padding, footerY, authorPaint)
+        canvas.drawText(fit(bookTitle.ifBlank { "ZeusReader" }, titlePaint), padding, footerY + 40f, titlePaint)
+    } else {
+        canvas.drawText(fit(bookTitle.ifBlank { "ZeusReader" }, authorPaint), padding, footerY + 20f, authorPaint)
     }
+    val brand = "READ MORE · ZEUSREADER"
+    canvas.drawText(brand, w - padding - brandPaint.measureText(brand), h - padding * 0.45f, brandPaint)
 
     return ShareCardRenderResult(
         bitmap = bitmap,
@@ -261,6 +296,30 @@ fun renderShareCardBitmap(
         effectiveTextColor = textColor,
         effectiveBackdropSample = backdropSample
     )
+}
+
+/** Book title set huge across the card, drawn small and scaled up so it reads as a soft blur. */
+private fun drawBlurredTitle(canvas: Canvas, title: String, w: Int, h: Int, typeface: Typeface) {
+    val factor = 10
+    val small = Bitmap.createBitmap((w / factor).coerceAtLeast(8), (h / factor).coerceAtLeast(8), Bitmap.Config.ARGB_8888)
+    val c = Canvas(small)
+    val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.White.copy(alpha = 0.42f).toArgb()
+        this.typeface = typeface
+        textSize = small.width * 0.24f
+    }
+    c.save()
+    c.rotate(-9f, small.width / 2f, small.height / 2f)
+    val upper = title.uppercase()
+    val layout = StaticLayout.Builder.obtain(upper, 0, upper.length, paint, (small.width * 1.3f).toInt())
+        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+        .setLineSpacing(0f, 0.86f)
+        .setIncludePad(false)
+        .build()
+    c.translate(-small.width * 0.12f, small.height * 0.22f)
+    layout.draw(c)
+    c.restore()
+    canvas.drawBitmap(small, null, Rect(0, 0, w, h), Paint(Paint.FILTER_BITMAP_FLAG))
 }
 
 private fun blurDownscale(source: Bitmap, targetW: Int, targetH: Int): Bitmap {
@@ -275,6 +334,7 @@ private fun loadCardTypeface(context: Context?, language: String): Typeface {
     val resId = when (language.lowercase()) {
         "hi" -> R.font.noto_serif_devanagari_regular
         "gu" -> R.font.noto_serif_gujarati_regular
+        "en-bold" -> R.font.plus_jakarta_extrabold
         else -> R.font.fraunces_italic
     }
     return runCatching { ResourcesCompat.getFont(context, resId) }.getOrNull() ?: Typeface.SERIF
@@ -303,7 +363,7 @@ fun CardStudioScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    val book = uiState.books.firstOrNull { it.editionId == passage?.editionId }
+    val book = passage?.let { bookForPassage(it, uiState.books) }
     val coverPath = book?.coverPath
     val coverBitmap by produceState<Bitmap?>(initialValue = null, coverPath) {
         value = withContext(Dispatchers.IO) {
@@ -317,8 +377,8 @@ fun CardStudioScreen(
     }
     val hasCover = coverBitmap != null
 
-    var style by remember { mutableStateOf(CardStyle.INK) }
-    var size by remember { mutableStateOf(CardSize.SQUARE_1_1) }
+    var style by remember { mutableStateOf(CardStyle.TITLE_BLUR) }
+    var size by remember { mutableStateOf(CardSize.PORTRAIT_4_5) }
     var format by remember { mutableStateOf(CardFormat.PNG) }
 
     val rendered = remember(passage?.text, passage?.language, palette.hueAngle, style, size, coverBitmap, book?.title, book?.authors) {

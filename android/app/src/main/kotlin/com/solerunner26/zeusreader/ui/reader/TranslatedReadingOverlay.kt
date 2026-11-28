@@ -65,17 +65,18 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import com.solerunner26.zeusreader.ui.theme.ZeusType
 import java.util.Locale
-
-private fun TranslatedDisplayMode.lensLabel(lang: StudyTargetLanguage) = when (this) {
-    TranslatedDisplayMode.INTERLINEAR -> "Split"
-    TranslatedDisplayMode.TRANSLATION_ONLY -> if (lang == StudyTargetLanguage.HINDI) "All हिन्दी" else "All ગુજરાતી"
-    TranslatedDisplayMode.SIDE_BY_SIDE -> "Side by side"
-}
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.text.style.TextOverflow
+import com.solerunner26.zeusreader.ui.components.PrimaryButton
+import com.solerunner26.zeusreader.ui.components.SwitchRow
+import com.solerunner26.zeusreader.ui.components.ZeusSegmented
 
 /**
- * Translate view: reads inside the paper card. Split shows EN + translation,
- * All shows only the translation (tap a sentence to peek at the English), Side by side on wide
- * screens. Tapping a sentence puts the lens on it.
+ * Translate view (redesigned for one-tap use): pick हिन्दी or ગુજરાતી, read the chapter in that language,
+ * tap any sentence to see the English. The first time a language is used its pack downloads once,
+ * with a clear message. Fine-tuning (split view, engine, protected words, re-translate) sits under "Options".
  */
 @Composable
 fun TranslatedReadingOverlay(
@@ -95,17 +96,17 @@ fun TranslatedReadingOverlay(
     onAddGlossaryTerm: (String) -> Unit,
     onRemoveGlossaryTerm: (String) -> Unit,
     onExitTranslatedMode: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    packReady: Boolean? = null
 ) {
     val context = LocalContext.current
     val colors = ZeusTheme.colors
     val type = ZeusTheme.type
     val ink = settings.theme.textColor
     val paper = settings.theme.backgroundColor
-    val lensColor = colors.accent
     var showGlossarySheet by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
     val revealedEnglish = remember(passageResult?.passageHash) { mutableStateMapOf<Int, Boolean>() }
-    var lensIndex by remember(passageResult?.passageHash) { mutableStateOf(0) }
 
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember(context) {
@@ -123,9 +124,11 @@ fun TranslatedReadingOverlay(
     }
 
     val readingFamily = settings.fontChoice.toComposeFontFamily()
-    val indicStyle = ZeusType.readingFor(targetLanguage.code, type.reading.copy(fontSize = ZeusType.readingSize(settings.fontSizePercent)))
+    val indicStyle = ZeusType.readingFor(targetLanguage.code, type.reading.copy(fontSize = ZeusType.readingSize(settings.fontSizePercent), color = ink))
     val baseSp = ZeusType.readingSize(settings.fontSizePercent)
     val isWide = LocalWindowInfo.current.containerSize.width >= 1500
+    val showEnglish = displayMode != TranslatedDisplayMode.TRANSLATION_ONLY
+    val langName = if (targetLanguage == StudyTargetLanguage.HINDI) "Hindi" else "Gujarati"
 
     Column(
         modifier = modifier
@@ -133,139 +136,125 @@ fun TranslatedReadingOverlay(
             .background(paper)
             .testTag("translate_lens")
     ) {
-        // Lens header (paper-aware)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = ZeusSpacing.lg, end = ZeusSpacing.sm, top = ZeusSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = ZeusSpacing.md, end = ZeusSpacing.xs, top = ZeusSpacing.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Translate", style = type.label, color = ink, maxLines = 1)
-                    val engineSummary = buildString {
-                        append(sectionLabel)
-                        append(" · ")
-                        append(passageResult?.engineIdVersion ?: enginePreference.engineIdVersion)
-                        if (passageResult?.fromCache == true) append(" · cached")
-                    }
-                    Text(engineSummary, style = type.tiny, color = ink.copy(alpha = 0.7f), maxLines = 1)
-                }
-                PaperIconButton(Icons.Rounded.Refresh, "Retranslate this passage", ink, onRetranslatePassage, Modifier.testTag("retranslate_passage_button"))
-                PaperIconButton(Icons.Rounded.Book, "Don't-translate glossary", ink, { showGlossarySheet = true }, Modifier.testTag("open_glossary_button"))
-                PaperIconButton(Icons.Rounded.Close, "Return to original view", ink, onExitTranslatedMode, Modifier.testTag("exit_translated_mode_button"))
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
-            ) {
-                TranslatedDisplayMode.entries.forEach { mode ->
-                    PaperPill(mode.lensLabel(targetLanguage), displayMode == mode, ink, paper, { onSelectDisplayMode(mode) })
-                }
-                PaperPill(
-                    label = if (targetLanguage == StudyTargetLanguage.HINDI) "हिन्दी → ગુજરાતી" else "ગુજરાતી → हिन्दी",
-                    selected = false,
-                    ink = ink,
-                    paper = paper,
-                    onClick = {
-                        onSelectTargetLanguage(if (targetLanguage == StudyTargetLanguage.HINDI) StudyTargetLanguage.GUJARATI else StudyTargetLanguage.HINDI)
-                    }
-                )
-                TranslationEnginePreference.entries.forEach { pref ->
-                    PaperPill(pref.label, enginePreference == pref, ink, paper, { onSelectEnginePreference(pref) })
-                }
-            }
-        }
-
-        if (isTranslating) ZeusLinearProgress(modifier = Modifier.padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs))
-
-        if (!ocrNotice.isNullOrBlank()) {
-            Text(
-                text = ocrNotice,
-                style = type.caption,
-                color = ink,
-                modifier = Modifier
-                    .padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs)
-                    .clip(ZeusShapes.tile)
-                    .background(lensColor.copy(alpha = 0.14f))
-                    .padding(ZeusSpacing.sm)
+            ZeusSegmented(
+                options = listOf("हिन्दी", "ગુજરાતી"),
+                selectedIndex = if (targetLanguage == StudyTargetLanguage.HINDI) 0 else 1,
+                onSelect = { onSelectTargetLanguage(if (it == 0) StudyTargetLanguage.HINDI else StudyTargetLanguage.GUJARATI) },
+                modifier = Modifier.weight(1f).testTag("translate_language_switch")
             )
+            PaperIconButton(Icons.Rounded.Tune, "Translation options", ink, { showOptions = true }, Modifier.testTag("translate_options_button"))
+            PaperIconButton(Icons.Rounded.Close, "Back to the original", ink, onExitTranslatedMode, Modifier.testTag("exit_translated_mode_button"))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(sectionLabel, style = type.caption, color = ink.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            PaperPill(if (showEnglish) "English shown" else "Show English", showEnglish, ink, paper, {
+                onSelectDisplayMode(if (showEnglish) TranslatedDisplayMode.TRANSLATION_ONLY else TranslatedDisplayMode.INTERLINEAR)
+            }, Modifier.testTag("toggle_english_button"))
         }
 
         val pairs = passageResult?.pairs.orEmpty()
-        if (pairs.isEmpty() && !isTranslating) {
-            Box(modifier = Modifier.fillMaxSize().padding(ZeusSpacing.xxl), contentAlignment = Alignment.Center) {
-                Text(
-                    "No translatable prose in this section. Diagrams and formulas stay untouched in the original view.",
-                    style = type.body,
-                    color = ink.copy(alpha = 0.75f),
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = settings.horizontalMarginDp.dp, vertical = ZeusSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)
-            ) {
-                items(pairs, key = { "${passageResult?.passageHash}_${it.sentenceIndex}" }) { pair ->
-                    val onLens = pair.sentenceIndex == lensIndex
-                    val revealOriginal = revealedEnglish[pair.sentenceIndex] == true
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(ZeusShapes.cardSmall)
-                            .then(
-                                if (onLens) {
-                                    Modifier
-                                        .background(lensColor.copy(alpha = 0.10f))
-                                        .border(ZeusSpacing.neonBorderWidth, lensColor, ZeusShapes.cardSmall)
+        val failed = passageResult?.failedCount ?: 0
+        when {
+            isTranslating && pairs.isEmpty() -> StatusCard(
+                title = if (packReady == false) "Getting $langName ready…" else "Translating into $langName…",
+                body = if (packReady == false) "One-time download of the $langName pack (about 30 MB). After this, translation works offline." else "This chapter will appear in a moment.",
+                ink = ink,
+                loading = true
+            )
+            failed > 0 && failed == pairs.count { !sentenceLooksFixed(it.sourceEnglish) } -> StatusCard(
+                title = "$langName pack isn't on this phone yet",
+                body = "Connect to the internet once and tap Try again. The pack downloads one time; after that it works offline.",
+                ink = ink,
+                actionLabel = "Try again",
+                onAction = onRetranslatePassage
+            )
+            pairs.isEmpty() -> StatusCard(
+                title = "Nothing to translate here",
+                body = "This part has no sentences (only pictures, diagrams or formulas). Turn the page to continue.",
+                ink = ink
+            )
+            else -> {
+                if (isTranslating) ZeusLinearProgress(modifier = Modifier.padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs))
+                if (failed > 0) {
+                    Notice("$failed sentences stayed in English (no connection). Tap Try again in Options.", ink)
+                }
+                if (!ocrNotice.isNullOrBlank()) Notice(ocrNotice, ink)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = settings.horizontalMarginDp.dp, vertical = ZeusSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+                ) {
+                    items(pairs, key = { "${passageResult?.passageHash}_${it.sentenceIndex}" }) { pair ->
+                        val revealed = revealedEnglish[pair.sentenceIndex] == true
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(ZeusShapes.tile)
+                                .background(if (revealed) colors.accent.copy(alpha = 0.10f) else Color.Transparent)
+                                .clickable(role = Role.Button) { revealedEnglish[pair.sentenceIndex] = !revealed }
+                                .padding(horizontal = ZeusSpacing.sm, vertical = ZeusSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)
+                        ) {
+                            if (displayMode == TranslatedDisplayMode.SIDE_BY_SIDE && isWide) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.lg)) {
+                                    Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp, lineHeight = baseSp * settings.lineHeightMultiplier, color = ink, modifier = Modifier.weight(1f))
+                                    Text(pair.translatedText, style = indicStyle, modifier = Modifier.weight(1f))
+                                }
+                            } else {
+                                if (pair.keptUntranslated) {
+                                    Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp, lineHeight = baseSp * settings.lineHeightMultiplier, color = ink)
                                 } else {
-                                    Modifier
-                                }
-                            )
-                            .clickable(role = Role.Button) {
-                                lensIndex = pair.sentenceIndex
-                                if (displayMode == TranslatedDisplayMode.TRANSLATION_ONLY) revealedEnglish[pair.sentenceIndex] = !revealOriginal
-                            }
-                            .padding(ZeusSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xsPlus)
-                    ) {
-                        if (displayMode == TranslatedDisplayMode.SIDE_BY_SIDE && isWide) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.lg)) {
-                                Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp, lineHeight = baseSp * settings.lineHeightMultiplier, color = ink, modifier = Modifier.weight(1f))
-                                Text(pair.translatedText, style = indicStyle, color = ink, modifier = Modifier.weight(1f))
-                            }
-                        } else {
-                            val showEnglish = displayMode != TranslatedDisplayMode.TRANSLATION_ONLY || revealOriginal
-                            if (showEnglish) {
-                                Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp * 0.92f, lineHeight = baseSp * settings.lineHeightMultiplier, color = ink.copy(alpha = 0.78f))
-                            }
-                            if (!pair.keptUntranslated) {
-                                Text(pair.translatedText, style = indicStyle, color = ink)
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-                                if (pair.keptUntranslated) Text("Kept in English", style = type.tiny, color = ink.copy(alpha = 0.7f))
-                                if (displayMode == TranslatedDisplayMode.TRANSLATION_ONLY && !revealOriginal) {
-                                    Text("Tap to peek at English", style = type.tiny, color = ink.copy(alpha = 0.7f))
-                                }
-                            }
-                            if (!pair.keptUntranslated) {
-                                PaperIconButton(Icons.AutoMirrored.Rounded.VolumeUp, "Listen to translation", ink, {
-                                    if (ttsReady) {
-                                        tts.language = Locale.forLanguageTag(targetLanguage.code)
-                                        tts.speak(pair.translatedText, TextToSpeech.QUEUE_FLUSH, null, "tr_${pair.sentenceIndex}")
+                                    Text(pair.translatedText, style = indicStyle)
+                                    if (showEnglish || revealed) {
+                                        Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp * 0.85f, lineHeight = baseSp * settings.lineHeightMultiplier * 0.9f, color = ink.copy(alpha = 0.66f))
                                     }
-                                })
+                                }
+                            }
+                            if (revealed && !pair.keptUntranslated) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                                    PaperPill("Listen", false, ink, paper, {
+                                        if (ttsReady) {
+                                            tts.language = Locale.forLanguageTag(targetLanguage.code)
+                                            tts.speak(pair.translatedText, TextToSpeech.QUEUE_FLUSH, null, "tr_${pair.sentenceIndex}")
+                                        }
+                                    })
+                                }
                             }
                         }
                     }
+                    item { Text("Tip: tap a sentence to see the English and listen to it.", style = type.tiny, color = ink.copy(alpha = 0.6f)) }
                 }
             }
+        }
+    }
+
+    if (showOptions) {
+        ZeusBottomSheet(onDismissRequest = { showOptions = false }, title = "Translation options", subtitle = sectionLabel) {
+            SwitchRow("Show English under each line", showEnglish, {
+                onSelectDisplayMode(if (it) TranslatedDisplayMode.INTERLINEAR else TranslatedDisplayMode.TRANSLATION_ONLY)
+            }, icon = Icons.Rounded.Translate)
+            if (isWide) {
+                SwitchRow("Side by side (wide screens)", displayMode == TranslatedDisplayMode.SIDE_BY_SIDE, {
+                    onSelectDisplayMode(if (it) TranslatedDisplayMode.SIDE_BY_SIDE else TranslatedDisplayMode.INTERLINEAR)
+                })
+            }
+            SwitchRow(
+                "Use my private server first",
+                enginePreference == TranslationEnginePreference.PREFER_PRIVATE_SERVER,
+                { onSelectEnginePreference(if (it) TranslationEnginePreference.PREFER_PRIVATE_SERVER else TranslationEnginePreference.ON_DEVICE_MLKIT) },
+                subtitle = "Falls back to on-device translation when the server is off.",
+                icon = Icons.Rounded.Cloud
+            )
+            MenuRow("Try again", icon = Icons.Rounded.Refresh, subtitle = "Translate this chapter again", onClick = { showOptions = false; onRetranslatePassage() })
+            MenuRow("Words to keep in English", icon = Icons.Rounded.Book, subtitle = "${glossaryTerms.size} names or terms", onClick = { showOptions = false; showGlossarySheet = true })
         }
     }
 
@@ -311,3 +300,34 @@ private fun PaperIconButton(icon: ImageVector, description: String, ink: Color, 
     }
 }
 
+/** Sentences the engine never sends for translation (formulas, code…) — see SentenceSegmenter. */
+private fun sentenceLooksFixed(sentence: String): Boolean =
+    com.solerunner26.zeusreader.translation.SentenceSegmenter.looksNonTranslatable(sentence)
+
+@Composable
+private fun StatusCard(title: String, body: String, ink: Color, loading: Boolean = false, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+    Box(Modifier.fillMaxSize().padding(ZeusSpacing.xl), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
+            Icon(Icons.Rounded.Translate, null, tint = ZeusTheme.colors.accent, modifier = Modifier.size(ZeusSizes.iconXl))
+            Text(title, style = ZeusTheme.type.headline, color = ink, textAlign = TextAlign.Center)
+            Text(body, style = ZeusTheme.type.body, color = ink.copy(alpha = 0.75f), textAlign = TextAlign.Center)
+            if (loading) ZeusLinearProgress()
+            if (actionLabel != null && onAction != null) PrimaryButton(actionLabel, onAction, icon = Icons.Rounded.Refresh, leadingIcon = true)
+        }
+    }
+}
+
+@Composable
+private fun Notice(text: String, ink: Color) {
+    Text(
+        text = text,
+        style = ZeusTheme.type.caption,
+        color = ink,
+        modifier = Modifier
+            .padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs)
+            .fillMaxWidth()
+            .clip(ZeusShapes.tile)
+            .background(ZeusTheme.colors.accent.copy(alpha = 0.14f))
+            .padding(ZeusSpacing.sm)
+    )
+}

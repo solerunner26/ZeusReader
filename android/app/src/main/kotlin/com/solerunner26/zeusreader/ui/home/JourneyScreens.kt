@@ -40,6 +40,8 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Edit
@@ -422,9 +424,9 @@ fun ProfileScreen(
         ZeusCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = ZeusSpacing.cardPadding, vertical = ZeusSpacing.xs)) {
             MenuRow("Reading goal", icon = Icons.Rounded.TrackChanges, value = "${stats.dailyGoalMinutes} min", chevron = true, onClick = onOpenGoal)
             ZeusDivider()
-            MenuRow("Stats & badges", icon = Icons.Rounded.Insights, chevron = true, onClick = onOpenStats)
+            MenuRow("Reading calendar & badges", icon = Icons.Rounded.CalendarMonth, chevron = true, onClick = onOpenStats)
             ZeusDivider()
-            MenuRow("Highlights", icon = Icons.Rounded.AutoAwesome, value = "${stats.totalPassages}", chevron = true, onClick = onOpenHighlights)
+            MenuRow("Quotes", icon = Icons.Rounded.FormatQuote, value = "${stats.totalPassages}", chevron = true, onClick = onOpenHighlights)
             ZeusDivider()
             MenuRow("Theme & settings", icon = Icons.Rounded.Palette, value = packLabel, chevron = true, onClick = onOpenSettings)
             ZeusDivider()

@@ -103,16 +103,21 @@ class ZeusSnapshotMatrixTest(
 
     private val books
         get() = listOf(
-            PreviewFixtures.book(1, t("Soil Science for Beginners", "शुरुआती लोगों के लिए मृदा विज्ञान", "શરૂઆત કરનારાઓ માટે માટી વિજ્ઞાન"), "R. Mehta", progress = 370),
-            PreviewFixtures.book(2, t("Organic Chemistry Notes", "कार्बनिक रसायन नोट्स", "કાર્બનિક રસાયણ નોંધો"), "A. Shah", format = "PDF", progress = 12),
-            PreviewFixtures.book(3, t("Physics, Volume Two", "भौतिकी, खंड दो", "ભૌતિકશાસ્ત્ર, ભાગ બે"), "H. Verma", format = "PDF")
+            PreviewFixtures.book(1, t("Soil Science for Beginners", "शुरुआती लोगों के लिए मृदा विज्ञान", "શરૂઆત કરનારાઓ માટે માટી વિજ્ઞાન"), "R. Mehta", progress = 370).copy(category = "Science"),
+            PreviewFixtures.book(2, t("Organic Chemistry Notes", "कार्बनिक रसायन नोट्स", "કાર્બનિક રસાયણ નોંધો"), "A. Shah", format = "PDF", progress = 12).copy(category = "Science"),
+            PreviewFixtures.book(3, t("Physics, Volume Two", "भौतिकी, खंड दो", "ભૌતિકશાસ્ત્ર, ભાગ બે"), "H. Verma", format = "PDF").copy(category = "Science"),
+            PreviewFixtures.book(4, t("Homo Deus", "होमो डेयस", "હોમો ડેયસ"), "Yuval Noah Harari", progress = 120).copy(category = "History"),
+            PreviewFixtures.book(5, t("The Alchemist", "द अल्केमिस्ट", "ધ અલ્કેમિસ્ટ"), "Paulo Coelho").copy(category = "Fiction")
         )
 
     private val stats = ReadingStatsUiState(
         totalBooks = 3, booksInProgress = 2, totalPassages = 14, totalVocabWords = 32, dueVocabWords = 6,
         currentStreakDays = 12, activeReadingDays = 40, bestStreakDays = 21, todayMinutes = 14, dailyGoalMinutes = 20,
         monthMinutes = 540, totalMinutes = 3120, weekActive = listOf(true, true, true, true, true, false, false), todayIndex = 5,
-        displayName = t("Riya", "रिया", "રિયા")
+        displayName = t("Riya", "रिया", "રિયા"),
+        dailyMinutes = java.time.LocalDate.now().let { today ->
+            (1..today.dayOfMonth).associate { d -> today.withDayOfMonth(d) to listOf(0, 12, 25, 40, 8, 0, 75, 20, 33)[d % 9] }.filterValues { it > 0 }
+        }
     )
 
     @Composable
@@ -279,5 +284,47 @@ class ZeusSnapshotMatrixTest(
         Box(Modifier.verticalScroll(rememberScrollState()).padding(ZeusSpacing.gutter)) {
             TypographyPanelContent(settings = ReaderSettings(), isPdfMode = true, onSettingsChange = {})
         }
+    }
+
+    @Test
+    fun wordBubble() = capture("word_bubble") {
+        Box(Modifier.padding(ZeusSpacing.gutter)) {
+            com.solerunner26.zeusreader.ui.reader.BubbleCard(
+                tap = com.solerunner26.zeusreader.ui.reader.WordTap("serendipity", "It was pure serendipity that we met.", androidx.compose.ui.unit.IntRect.Zero),
+                meaning = com.solerunner26.zeusreader.ui.reader.WordMeaning(
+                    lookup = com.solerunner26.zeusreader.dictionary.DictionaryLookupResult(
+                        queryWord = "serendipity", matchedLemma = "serendipity",
+                        englishSenses = listOf(com.solerunner26.zeusreader.dictionary.DictionarySense("noun", "The luck of finding good things without looking for them.", "")),
+                        hindiGlosses = emptyList(), gujaratiGlosses = emptyList(), attribution = "", buildDate = "", usedMlKitFallback = false
+                    ),
+                    gloss = t("सुखद संयोग", "सुखद संयोग", "સુખદ સંયોગ"),
+                    loading = false,
+                    sentenceTranslation = t("यह शुद्ध संयोग था कि हम मिले।", "यह शुद्ध संयोग था कि हम मिले।", "અમે મળ્યા એ શુદ્ધ સંયોગ હતો.")
+                ),
+                language = if (lang == AppLanguage.GU) com.solerunner26.zeusreader.ml.StudyTargetLanguage.GUJARATI else com.solerunner26.zeusreader.ml.StudyTargetLanguage.HINDI,
+                onSelectLanguage = {}, onTranslateSentence = {}, onSave = {}, onMore = {}, onSaveQuote = {}
+            )
+        }
+    }
+
+    @Test
+    fun translate() = capture("translate") {
+        com.solerunner26.zeusreader.ui.reader.TranslatedReadingOverlay(
+            sectionLabel = t("Ch 4 · Water in soil", "अध्याय 4 · मिट्टी में पानी", "પ્રકરણ 4 · માટીમાં પાણી"),
+            passageResult = com.solerunner26.zeusreader.translation.TranslatedPassageResult(
+                passageHash = "h", glossaryRevision = 0, engineIdVersion = "mlkit_v2", fromCache = false,
+                pairs = listOf(
+                    com.solerunner26.zeusreader.translation.AlignedSentencePair(0, "Soil is a maze of particles.", "मिट्टी कणों की एक भूलभुलैया है।"),
+                    com.solerunner26.zeusreader.translation.AlignedSentencePair(1, "Water moves through the spaces between them.", "पानी उनके बीच की जगहों से होकर बहता है।")
+                )
+            ),
+            isTranslating = false, ocrNotice = null,
+            targetLanguage = com.solerunner26.zeusreader.ml.StudyTargetLanguage.HINDI,
+            displayMode = com.solerunner26.zeusreader.translation.TranslatedDisplayMode.TRANSLATION_ONLY,
+            enginePreference = com.solerunner26.zeusreader.translation.TranslationEnginePreference.ON_DEVICE_MLKIT,
+            glossaryTerms = emptyList(), settings = ReaderSettings(),
+            onSelectTargetLanguage = {}, onSelectDisplayMode = {}, onSelectEnginePreference = {}, onRetranslatePassage = {},
+            onAddGlossaryTerm = {}, onRemoveGlossaryTerm = {}, onExitTranslatedMode = {}, packReady = true
+        )
     }
 }

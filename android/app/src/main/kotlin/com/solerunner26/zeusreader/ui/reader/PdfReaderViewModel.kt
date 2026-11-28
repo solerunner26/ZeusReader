@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -102,6 +103,12 @@ class PdfReaderViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = emptyList()
         )
+
+    /** Title, author and cover of the open book (for quote cards). */
+    val bookInfo: StateFlow<com.solerunner26.zeusreader.data.local.LibraryBookSummary?> = editionIdFlow
+        .filterNotNull()
+        .flatMapLatest { id -> libraryRepository.observeLibrarySummaries().map { list -> list.firstOrNull { it.editionId == id } } }
+        .stateIn(scope = viewModelScope, started = SharingStarted.WhileSubscribed(5_000), initialValue = null)
 
     val passageFolders: StateFlow<List<PassageFolderEntity>> = passageRepository.activeFolders
         .stateIn(
@@ -172,7 +179,7 @@ class PdfReaderViewModel @Inject constructor(
     private val _translatedModeEnabled = MutableStateFlow(false)
     val translatedModeEnabled: StateFlow<Boolean> = _translatedModeEnabled.asStateFlow()
 
-    private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.INTERLINEAR)
+    private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
     private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
@@ -180,6 +187,10 @@ class PdfReaderViewModel @Inject constructor(
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
     val translatedPassage: StateFlow<TranslatedPassageResult?> = _translatedPassage.asStateFlow()
+
+    /** Whether the chosen language's on-device pack is on the phone (null = not checked yet). */
+    private val _packReady = MutableStateFlow<Boolean?>(null)
+    val packReady: StateFlow<Boolean?> = _packReady.asStateFlow()
 
     private val _isTranslatingPassage = MutableStateFlow(false)
     val isTranslatingPassage: StateFlow<Boolean> = _isTranslatingPassage.asStateFlow()
@@ -239,6 +250,29 @@ class PdfReaderViewModel @Inject constructor(
                 translateCurrentPdfPage(forceRetranslate = false)
             }
         }
+    }
+
+    /** Tap-a-word bubble (Kindle-style) on the page picture. */
+    val wordMeaning = WordMeaningController(viewModelScope, dictionaryRepository, translationService)
+
+    /** Finds the word at a page fraction; shows its meaning and returns it (null on blank space). */
+    suspend fun wordAt(pageIndex: Int, nx: Float, ny: Float): com.solerunner26.zeusreader.reader.pdf.PdfWordHit? {
+        val hit = session?.wordAt(pageIndex, nx, ny) ?: return null
+        wordMeaning.show(hit.word, hit.sentence, _targetLanguage.value)
+        return hit
+    }
+
+    fun showWord(word: String, sentence: String) = wordMeaning.show(word, sentence, _targetLanguage.value)
+
+    fun setWordLanguage(lang: StudyTargetLanguage) {
+        _targetLanguage.value = lang
+        wordMeaning.setLanguage(lang)
+    }
+
+    fun saveTappedWord(sentence: String) {
+        val lookup = wordMeaning.state.value.lookup ?: return
+        saveLookupToVocabulary(lookup, _targetLanguage.value, sentence)
+        wordMeaning.markSaved()
     }
 
     fun lookupWord(word: String, sentenceContext: String = "") {
@@ -566,6 +600,7 @@ class PdfReaderViewModel @Inject constructor(
         val pageIndex = (_uiState.value as? PdfReaderUiState.Ready)?.currentPage ?: 0
         viewModelScope.launch {
             _isTranslatingPassage.value = true
+            _packReady.value = translationService.isLanguageReady(_targetLanguage.value)
             _ocrNotice.value = null
             try {
                 var pageText = extractCleanPdfPageText(activeSession, pageIndex)

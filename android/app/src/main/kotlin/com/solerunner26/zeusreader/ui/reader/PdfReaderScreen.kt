@@ -7,6 +7,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.TextFields
@@ -83,6 +87,7 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import com.solerunner26.zeusreader.ui.theme.ZeusType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,9 +114,14 @@ fun PdfReaderScreen(
     val translationEnginePreference by viewModel.translationEnginePreference.collectAsStateWithLifecycle()
     val translatedPassage by viewModel.translatedPassage.collectAsStateWithLifecycle()
     val isTranslatingPassage by viewModel.isTranslatingPassage.collectAsStateWithLifecycle()
+    val packReady by viewModel.packReady.collectAsStateWithLifecycle()
     val ocrNotice by viewModel.ocrNotice.collectAsStateWithLifecycle()
     val bookGlossary by viewModel.bookGlossary.collectAsStateWithLifecycle()
     val passageFolders by viewModel.passageFolders.collectAsStateWithLifecycle()
+    val bookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val cardHue = ZeusTheme.colors.pack.hue
     val activity = LocalActivity.current
 
     var showTocSheet by remember { mutableStateOf(false) }
@@ -127,9 +137,45 @@ fun PdfReaderScreen(
     var textSelectionMode by remember { mutableStateOf(false) }
     var selectedTextBuffer by remember { mutableStateOf("") }
     var zapWord by remember { mutableStateOf("") }
+    var wordTap by remember { mutableStateOf<WordTap?>(null) }
+    var textWordKey by remember { mutableStateOf<String?>(null) }
+    val wordMeaning by viewModel.wordMeaning.state.collectAsStateWithLifecycle()
+    val wordScope = androidx.compose.runtime.rememberCoroutineScope()
+    val openFullDictionary: (WordTap) -> Unit = { tap ->
+        wordTap = null
+        textWordKey = null
+        zapWord = tap.word
+        selectedTextBuffer = tap.sentence
+        viewModel.lookupWord(tap.word, tap.sentence)
+        showDictionarySheet = true
+    }
     var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
 
     val widthPx = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1080)
+
+    // Page turns: paper fold animation over a snapshot of the page, plus a left/right paper sound.
+    val feel = remember(context) { ReaderFeelPrefs(context) }
+    val pageTurn = rememberPageTurnState()
+    val turnSounds = rememberPageTurnSounds()
+    val pageLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val animationAllowed = pageTurnAnimationAllowed(true)
+    val turn: (Boolean) -> Unit = { forward ->
+        val r = uiState as? PdfReaderUiState.Ready
+        val can = r != null && if (forward) r.currentPage + 1 < r.pageCount else r.currentPage > 0
+        if (can) {
+            val pictureMode = !textSelectionMode && !translatedModeEnabled && !settings.pdfReflowMode
+            scope.launch {
+                val snap = if (animationAllowed && feel.pageTurnAnimation && pictureMode && pageTurn.snapshot == null) {
+                    runCatching { pageLayer.toImageBitmap() }.getOrNull()
+                } else {
+                    null
+                }
+                if (forward) viewModel.nextPage() else viewModel.previousPage()
+                if (feel.pageTurnSound) turnSounds.play(forward)
+                pageTurn.play(snap, forward)
+            }
+        }
+    }
 
     LaunchedEffect(editionId, localPath) {
         viewModel.openDocument(editionId = editionId, title = title, localPath = localPath, viewportWidthPx = widthPx)
@@ -148,7 +194,7 @@ fun PdfReaderScreen(
         onDispose { activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     }
     LaunchedEffect(volumeTurnEvents) {
-        volumeTurnEvents.collect { delta -> if (delta > 0) viewModel.nextPage() else viewModel.previousPage() }
+        volumeTurnEvents.collect { delta -> turn(delta > 0) }
     }
 
     val nightInvertFilter = remember(settings.theme) {
@@ -186,7 +232,7 @@ fun PdfReaderScreen(
         ReaderTool("Listen", Icons.AutoMirrored.Rounded.VolumeUp, enabled = ready != null) {
             listenText = selectedTextBuffer.ifBlank { pageText }
         },
-        ReaderTool("Save highlight", Icons.Rounded.AutoAwesome, enabled = ready != null) {
+        ReaderTool("Save quote", Icons.Rounded.FormatQuote, enabled = ready != null) {
             if (selectedTextBuffer.isBlank()) textSelectionMode = true
             showSavePassageSheet = true
         },
@@ -214,8 +260,8 @@ fun PdfReaderScreen(
         progressLabel = ready?.let { "p.${it.currentPage + 1} / ${it.pageCount}" } ?: "Opening…",
         tools = tools,
         jump = fly,
-        onPrevious = viewModel::previousPage,
-        onNext = viewModel::nextPage,
+        onPrevious = { turn(false) },
+        onNext = { turn(true) },
         canGoPrevious = (ready?.currentPage ?: 0) > 0,
         canGoNext = ready != null && ready.currentPage + 1 < ready.pageCount,
         modifier = modifier,
@@ -250,7 +296,8 @@ fun PdfReaderScreen(
                         onRetranslatePassage = viewModel::retranslateCurrentPassage,
                         onAddGlossaryTerm = viewModel::addGlossaryTerm,
                         onRemoveGlossaryTerm = viewModel::removeGlossaryTerm,
-                        onExitTranslatedMode = { viewModel.toggleTranslatedReadingMode(false) }
+                        onExitTranslatedMode = { viewModel.toggleTranslatedReadingMode(false) },
+                        packReady = packReady
                     )
                 } else if (textSelectionMode || (settings.pdfReflowMode && state.reflowedText != null)) {
                     val baseSp = ZeusType.readingSize(settings.fontSizePercent)
@@ -302,21 +349,43 @@ fun PdfReaderScreen(
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
                                         words.forEach { rawWord ->
                                             val cleanWord = rawWord.trim { !it.isLetterOrDigit() && it != '-' }
-                                            Text(
-                                                text = rawWord,
-                                                fontFamily = settings.fontChoice.toComposeFontFamily(),
-                                                fontSize = baseSp,
-                                                color = ink,
-                                                modifier = Modifier
-                                                    .clip(ZeusShapes.tiny)
-                                                    .clickable(enabled = cleanWord.isNotBlank(), role = Role.Button) {
-                                                        selectedTextBuffer = sentence
-                                                        zapWord = cleanWord
-                                                        viewModel.lookupWord(cleanWord, sentence)
-                                                        showDictionarySheet = true
-                                                    }
-                                                    .padding(horizontal = ZeusSpacing.xxs)
-                                            )
+                                            val key = "$sentence|$rawWord"
+                                            Box {
+                                                Text(
+                                                    text = rawWord,
+                                                    fontFamily = settings.fontChoice.toComposeFontFamily(),
+                                                    fontSize = baseSp,
+                                                    color = ink,
+                                                    modifier = Modifier
+                                                        .clip(ZeusShapes.tiny)
+                                                        .background(if (textWordKey == key) ZeusTheme.colors.accent.copy(alpha = 0.22f) else Color.Transparent)
+                                                        .clickable(enabled = cleanWord.isNotBlank(), role = Role.Button) {
+                                                            selectedTextBuffer = sentence
+                                                            zapWord = cleanWord
+                                                            textWordKey = key
+                                                            viewModel.showWord(cleanWord, sentence)
+                                                        }
+                                                        .padding(horizontal = ZeusSpacing.xxs)
+                                                )
+                                                if (textWordKey == key) {
+                                                    val tap = WordTap(cleanWord, sentence, androidx.compose.ui.unit.IntRect.Zero)
+                                                    WordBubble(
+                                                        tap = tap,
+                                                        meaning = wordMeaning,
+                                                        language = targetLanguage,
+                                                        onSelectLanguage = viewModel::setWordLanguage,
+                                                        onTranslateSentence = { viewModel.wordMeaning.translateSentence(targetLanguage) },
+                                                        onSave = { viewModel.saveTappedWord(sentence) },
+                                                        onMore = { openFullDictionary(tap) },
+                                                        onDismiss = { textWordKey = null },
+                                                        onSaveQuote = {
+                                                            selectedTextBuffer = sentence
+                                                            textWordKey = null
+                                                            showSavePassageSheet = true
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
@@ -352,10 +421,40 @@ fun PdfReaderScreen(
                                         onHorizontalDrag = { _, dragAmount -> swipeDeltaX += dragAmount },
                                         onDragEnd = {
                                             // Book convention: swipe right-to-left = next page, left-to-right = previous.
-                                            if (swipeDeltaX < -80f) viewModel.nextPage() else if (swipeDeltaX > 80f) viewModel.previousPage()
+                                            if (swipeDeltaX < -80f) turn(true) else if (swipeDeltaX > 80f) turn(false)
                                             swipeDeltaX = 0f
                                         }
                                     )
+                                }
+                            }
+                            .pointerInput(state.currentPage, scale, offsetX, offsetY, state.bitmap, settings.pdfFitMode, settings.pdfAutoCropMargins) {
+                                detectTapGestures { pos ->
+                                    if (wordTap != null) {
+                                        wordTap = null
+                                        return@detectTapGestures
+                                    }
+                                    val bmp = state.bitmap ?: return@detectTapGestures
+                                    if (settings.pdfAutoCropMargins) return@detectTapGestures
+                                    // Undo zoom/pan (graphicsLayer scales around the centre), then map into the drawn page.
+                                    val cx = size.width / 2f
+                                    val cy = size.height / 2f
+                                    val ux = cx + (pos.x - cx - offsetX) / scale
+                                    val uy = cy + (pos.y - cy - offsetY) / scale
+                                    val rect = pdfDrawRect(bmp.width, bmp.height, size.width.toFloat(), size.height.toFloat(), settings.pdfFitMode == PdfFitMode.FIT_WIDTH)
+                                    val nx = (ux - rect.left) / rect.width
+                                    val ny = (uy - rect.top) / rect.height
+                                    if (nx !in 0f..1f || ny !in 0f..1f) return@detectTapGestures
+                                    val page = state.currentPage
+                                    wordScope.launch {
+                                        val hit = viewModel.wordAt(page, nx, ny) ?: return@launch
+                                        fun toScreenX(f: Float) = (cx + (rect.left + f * rect.width - cx) * scale + offsetX).toInt()
+                                        fun toScreenY(f: Float) = (cy + (rect.top + f * rect.height - cy) * scale + offsetY).toInt()
+                                        wordTap = WordTap(
+                                            hit.word,
+                                            hit.sentence,
+                                            androidx.compose.ui.unit.IntRect(toScreenX(hit.bounds.left), toScreenY(hit.bounds.top), toScreenX(hit.bounds.right), toScreenY(hit.bounds.bottom))
+                                        )
+                                    }
                                 }
                             }
                             .pointerInput(state.currentPage) {
@@ -376,6 +475,15 @@ fun PdfReaderScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .drawWithContent {
+                                    pageLayer.record { this@drawWithContent.drawContent() }
+                                    drawLayer(pageLayer)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
                         state.bitmap?.let { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -415,8 +523,27 @@ fun PdfReaderScreen(
                                 }
                             }
                         }
+                        }
+                        PageTurnOverlay(pageTurn)
                         if (state.isRenderingPage) {
                             ZeusLinearProgress(modifier = Modifier.align(Alignment.TopCenter).padding(ZeusSpacing.lg))
+                        }
+                        wordTap?.let { tap ->
+                            WordBubble(
+                                tap = tap,
+                                meaning = wordMeaning,
+                                language = targetLanguage,
+                                onSelectLanguage = viewModel::setWordLanguage,
+                                onTranslateSentence = { viewModel.wordMeaning.translateSentence(targetLanguage) },
+                                onSave = { viewModel.saveTappedWord(tap.sentence) },
+                                onMore = { openFullDictionary(tap) },
+                                onDismiss = { wordTap = null },
+                                onSaveQuote = {
+                                    selectedTextBuffer = tap.sentence
+                                    wordTap = null
+                                    showSavePassageSheet = true
+                                }
+                            )
                         }
                         if (scale <= 1.05f) {
                             Box(
@@ -424,14 +551,14 @@ fun PdfReaderScreen(
                                     .align(Alignment.CenterStart)
                                     .width(ZeusSizes.edgeZoneWidth)
                                     .fillMaxHeight()
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = viewModel::previousPage)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { turn(false) })
                             )
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
                                     .width(ZeusSizes.edgeZoneWidth)
                                     .fillMaxHeight()
-                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = viewModel::nextPage)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { turn(true) })
                             )
                         }
                     }
@@ -590,18 +717,28 @@ fun PdfReaderScreen(
 
     if (showSavePassageSheet) {
         val quote = selectedTextBuffer
+        val info = bookInfo
+        val quoteLang = "en"
         SavePassageBottomSheet(
-            quotePreview = quote.ifBlank { "Pick a sentence in Text view, then Save highlight." },
+            quotePreview = quote.ifBlank { "Long-press to select a passage, or tap any word and press ❝ in its bubble to save that sentence." },
             folders = passageFolders,
             onCreateFolder = viewModel::createPassageFolder,
-            onSave = { folderId, note, _ ->
+            onSave = { folderId, note, share ->
                 if (quote.isNotBlank()) {
-                    viewModel.savePassage(text = quote, originalText = quote, language = "en", folderId = folderId, note = note)
+                    viewModel.savePassage(text = quote, originalText = quote, language = quoteLang, folderId = folderId, note = note)
+                    if (share) {
+                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(quote, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
+                        scope.launch { runCatching { com.solerunner26.zeusreader.ui.passages.shareQuoteCards(context, listOf(q), cardHue) } }
+                    }
                 }
                 selectedTextBuffer = ""
                 showSavePassageSheet = false
             },
-            onDismiss = { showSavePassageSheet = false }
+            onDismiss = { showSavePassageSheet = false },
+            bookTitle = info?.title ?: title,
+            author = info?.authors.orEmpty(),
+            language = quoteLang,
+            canSave = quote.isNotBlank()
         )
     }
 }
@@ -624,4 +761,14 @@ private fun highlightSearchMatches(
             startIndex = found + q.length
         }
     }
+}
+
+/** Where the page picture is drawn inside a box (matches the Image content scale). */
+internal fun pdfDrawRect(bmpW: Int, bmpH: Int, boxW: Float, boxH: Float, fitWidth: Boolean): androidx.compose.ui.geometry.Rect {
+    val bmpAspect = bmpW.toFloat() / bmpH.coerceAtLeast(1).toFloat()
+    val boxAspect = boxW / boxH.coerceAtLeast(1f)
+    val (w, h) = if (fitWidth || bmpAspect > boxAspect) boxW to boxW / bmpAspect else boxH * bmpAspect to boxH
+    val left = (boxW - w) / 2f
+    val top = (boxH - h) / 2f
+    return androidx.compose.ui.geometry.Rect(left, top, left + w, top + h)
 }

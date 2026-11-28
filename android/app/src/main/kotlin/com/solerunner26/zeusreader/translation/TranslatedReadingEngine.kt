@@ -17,7 +17,8 @@ enum class TranslatedDisplayMode(val label: String) {
 }
 
 enum class TranslationEnginePreference(val label: String, val engineIdVersion: String) {
-    ON_DEVICE_MLKIT("On-device (ML Kit)", "mlkit_v1"),
+    // v2: older caches could hold English text saved after a failed translation; ignore them.
+    ON_DEVICE_MLKIT("On-device (ML Kit)", "mlkit_v2"),
     PREFER_PRIVATE_SERVER("Prefer private server", "server_ai_v1")
 }
 
@@ -33,7 +34,9 @@ data class TranslatedPassageResult(
     val glossaryRevision: Int,
     val engineIdVersion: String,
     val fromCache: Boolean,
-    val pairs: List<AlignedSentencePair>
+    val pairs: List<AlignedSentencePair>,
+    /** Sentences that could not be translated this time (model missing, offline…); never cached. */
+    val failedCount: Int = 0
 )
 
 interface ServerTranslationDelegate {
@@ -99,46 +102,42 @@ class TranslatedReadingEngine @Inject constructor(
 
         val sentences = SentenceSegmenter.segmentSentences(passageText)
         val now = System.currentTimeMillis()
-        val pairs = mutableListOf<AlignedSentencePair>()
-        val cacheEntities = mutableListOf<TranslationCacheEntity>()
+        val translatableIdx = sentences.indices.filterNot { SentenceSegmenter.looksNonTranslatable(sentences[it]) }
+        val translatedByIdx = translateSentences(
+            sentences = translatableIdx.map { sentences[it] },
+            glossaryTerms = glossaryTerms,
+            targetLang = targetLang,
+            enginePreference = enginePreference
+        ).let { out -> translatableIdx.zip(out).toMap() }
 
-        sentences.forEachIndexed { idx, sentence ->
-            val translated = if (SentenceSegmenter.looksNonTranslatable(sentence)) {
-                sentence
-            } else {
-                translateWithGlossaryProtection(
-                    sentence = sentence,
-                    glossaryTerms = glossaryTerms,
-                    targetLang = targetLang,
-                    enginePreference = enginePreference
-                )
-            }
-            pairs.add(
-                AlignedSentencePair(
-                    sentenceIndex = idx,
-                    sourceEnglish = sentence,
-                    translatedText = translated,
-                    keptUntranslated = translated == sentence
-                )
-            )
-            cacheEntities.add(
-                TranslationCacheEntity(
-                    fileVersionSha256 = fileVersionSha256,
-                    chapterOrSectionId = chapterOrSectionId,
-                    sourcePassageHash = passageHash,
-                    sentenceIndex = idx,
-                    targetLang = targetLang.code,
-                    engineIdVersion = effectiveEngineId,
-                    glossaryRevision = glossaryRevision,
-                    sourceSentence = sentence,
-                    translatedSentence = translated,
-                    createdAtEpochMs = now
-                )
+        var failed = 0
+        val pairs = sentences.mapIndexed { idx, sentence ->
+            val translated = if (idx in translatedByIdx) translatedByIdx[idx] ?: sentence.also { failed++ } else sentence
+            AlignedSentencePair(
+                sentenceIndex = idx,
+                sourceEnglish = sentence,
+                translatedText = translated,
+                keptUntranslated = translated == sentence
             )
         }
-
-        if (cacheEntities.isNotEmpty()) {
-            libraryDao.upsertTranslationCacheEntries(cacheEntities)
+        // Only a fully translated passage is cached: a partial cache would keep failed sentences in English forever.
+        if (failed == 0 && pairs.isNotEmpty()) {
+            libraryDao.upsertTranslationCacheEntries(
+                pairs.map {
+                    TranslationCacheEntity(
+                        fileVersionSha256 = fileVersionSha256,
+                        chapterOrSectionId = chapterOrSectionId,
+                        sourcePassageHash = passageHash,
+                        sentenceIndex = it.sentenceIndex,
+                        targetLang = targetLang.code,
+                        engineIdVersion = effectiveEngineId,
+                        glossaryRevision = glossaryRevision,
+                        sourceSentence = it.sourceEnglish,
+                        translatedSentence = it.translatedText,
+                        createdAtEpochMs = now
+                    )
+                }
+            )
         }
 
         return TranslatedPassageResult(
@@ -146,7 +145,8 @@ class TranslatedReadingEngine @Inject constructor(
             glossaryRevision = glossaryRevision,
             engineIdVersion = effectiveEngineId,
             fromCache = false,
-            pairs = pairs
+            pairs = pairs,
+            failedCount = failed
         )
     }
 
@@ -187,24 +187,23 @@ class TranslatedReadingEngine @Inject constructor(
         }
     }
 
-    private suspend fun translateWithGlossaryProtection(
-        sentence: String,
+    /** Translates [sentences] in one batch (server first when preferred, then the warm on-device model). Null = failed. */
+    private suspend fun translateSentences(
+        sentences: List<String>,
         glossaryTerms: List<String>,
         targetLang: StudyTargetLanguage,
         enginePreference: TranslationEnginePreference
-    ): String {
-        val (masked, tokens) = protectGlossaryTerms(sentence, glossaryTerms)
-
-        val serverResult = if (enginePreference == TranslationEnginePreference.PREFER_PRIVATE_SERVER) {
-            serverDelegate?.translateBatch(listOf(masked), targetLang)?.getOrNull()?.firstOrNull()
+    ): List<String?> {
+        if (sentences.isEmpty()) return emptyList()
+        val masked = sentences.map { protectGlossaryTerms(it, glossaryTerms) }
+        val maskedText = masked.map { it.first }
+        val server = if (enginePreference == TranslationEnginePreference.PREFER_PRIVATE_SERVER) {
+            serverDelegate?.translateBatch(maskedText, targetLang)?.getOrNull()?.takeIf { it.size == maskedText.size }
         } else {
             null
         }
-        val rawTranslation = serverResult
-            ?: mlKitTranslationService.translateFromEnglish(masked, targetLang).getOrNull()
-            ?: sentence
-
-        return restoreGlossaryTerms(rawTranslation, tokens)
+        val raw: List<String?> = server ?: mlKitTranslationService.translateManyFromEnglish(maskedText, targetLang)
+        return raw.mapIndexed { i, out -> out?.takeIf { it.isNotBlank() }?.let { restoreGlossaryTerms(it, masked[i].second) } }
     }
 
     companion object {
