@@ -211,12 +211,13 @@ fun Modifier.radialGlow(color: Color, radiusFraction: Float = 0.6f): Modifier = 
 
 /** Slowly spinning starburst halo (rays fading out from the centre). */
 @Composable
-fun Starburst(modifier: Modifier = Modifier, color: Color = Color.White.copy(alpha = 0.22f), rays: Int = 20) {
+fun Starburst(modifier: Modifier = Modifier, color: Color = Color.White.copy(alpha = 0.22f), rays: Int = 20, centerFraction: Offset = Offset(0.5f, 0.5f), radiusFraction: Float = 0.5f) {
     if (ZeusTheme.colors.isEink) return
     val p by rememberLoopPhase(ZeusMotion.STARBURST_MS)
     Canvas(modifier.clearAndSetSemantics { }) {
-        val r = size.minDimension / 2f
-        rotate(p * 360f) {
+        val center = Offset(size.width * centerFraction.x, size.height * centerFraction.y)
+        val r = if (centerFraction == Offset(0.5f, 0.5f)) size.minDimension * radiusFraction else size.maxDimension * radiusFraction
+        rotate(p * 360f, pivot = center) {
             val step = 360f / rays
             for (i in 0 until rays) {
                 val a0 = Math.toRadians((i * step).toDouble())

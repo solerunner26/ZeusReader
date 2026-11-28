@@ -212,13 +212,13 @@ internal fun HomeContent(
         }
 
         item(key = "metrics") {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).staggerIn(3), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
+            Row(Modifier.fillMaxWidth().staggerIn(3), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
                 MetricCard(
                     value = "${stats.currentStreakDays}",
                     label = if (stats.currentStreakDays == 1) "day streak" else "day streak",
                     icon = Icons.Rounded.AutoAwesome,
                     onClick = onOpenStreak,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    modifier = Modifier.weight(1f),
                     art = { IconBoxArt { FlameArtifact(ZeusSizes.iconLg) } }
                 )
                 MetricCard(
@@ -227,7 +227,7 @@ internal fun HomeContent(
                     icon = Icons.Rounded.Translate,
                     tone = Tone.Info,
                     onClick = onOpenVocab,
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.weight(1f)
                 )
             }
         }

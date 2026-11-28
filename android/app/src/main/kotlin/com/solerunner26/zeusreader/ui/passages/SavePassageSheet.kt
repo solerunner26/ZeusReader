@@ -45,7 +45,7 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 
 /**
- * Floating selection toolbar (Capture.dc.html): Spark it · Glow · Lens · More (Define, Copy, Card).
+ * Floating selection toolbar: Save · Highlight · Translate · More (Dictionary, Copy, Card).
  */
 @Composable
 fun SelectionFloatingToolbar(

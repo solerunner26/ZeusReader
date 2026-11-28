@@ -73,7 +73,7 @@ private fun TranslatedDisplayMode.lensLabel(lang: StudyTargetLanguage) = when (t
 }
 
 /**
- * Translate Lens (DESIGN.md §2): reads inside the paper sheet. Split shows EN + translation,
+ * Translate view: reads inside the paper card. Split shows EN + translation,
  * All shows only the translation (tap a sentence to peek at the English), Side by side on wide
  * screens. Tapping a sentence puts the lens on it.
  */

@@ -107,6 +107,13 @@ fun HtmlReaderScreen(
                     webSettings.allowUniversalAccessFromFileURLs = false
 
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                            // The renderer crashed or was killed for memory: drop this WebView instead of crashing the reader.
+                            (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                            view?.destroy()
+                            return true
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?

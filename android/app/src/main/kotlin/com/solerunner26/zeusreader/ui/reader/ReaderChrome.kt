@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -155,7 +156,7 @@ fun ReaderFrame(
                     Row(
                         Modifier
                             .weight(1f)
-                            .heightIn(min = ZeusSpacing.navHeight - ZeusSpacing.sm)
+                            .height(ZeusSpacing.navHeight - ZeusSpacing.sm)
                             .zeusCard(ZeusShapes.nav, elevation = ZeusSizes.shadowLift)
                             .padding(horizontal = ZeusSpacing.xxs),
                         verticalAlignment = Alignment.CenterVertically
@@ -200,7 +201,6 @@ private fun ToolButton(tool: ReaderTool, modifier: Modifier = Modifier) {
     val source = remember { MutableInteractionSource() }
     Column(
         modifier
-            .fillMaxHeight()
             .heightIn(min = ZeusSpacing.touchMin)
             .pressScale(source)
             .clip(ZeusShapes.tile)

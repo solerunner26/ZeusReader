@@ -46,7 +46,7 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import com.solerunner26.zeusreader.ui.theme.ZeusType
 import java.util.Locale
 
-/** Zap card (DESIGN.md §2): word lookup (meaning + हिन्दी + ગુજરાતી + sound) / sentence translation. */
+/** Dictionary sheet: word lookup (meaning + हिन्दी + ગુજરાતી + sound) and sentence translation. */
 @Composable
 fun DictionaryBottomSheet(
     initialWord: String,

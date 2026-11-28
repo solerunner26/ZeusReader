@@ -45,7 +45,6 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import java.time.LocalDate
 import java.time.format.TextStyle
-import java.util.Locale
 
 @Composable
 fun StatsScreen(
@@ -77,7 +76,8 @@ internal fun StatsContent(state: ReadingStatsUiState, onBack: () -> Unit, modifi
         Badge("Marathon · 20 hours read", state.totalMinutes / 60, 20) { TrophyArtifact(ZeusSizes.artifactSmall, float = false) }
     )
     Column(modifier.fillMaxSize().statusBarsPadding()) {
-        ZeusTopBar("Your ${today.month.getDisplayName(TextStyle.FULL, Locale.getDefault())}", subtitle = "Reading stats & badges", onBack = onBack)
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+        ZeusTopBar("Your ${today.month.getDisplayName(TextStyle.FULL, locale)}", subtitle = "Reading stats & badges", onBack = onBack)
         Column(
             Modifier
                 .fillMaxSize()

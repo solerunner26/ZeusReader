@@ -463,7 +463,7 @@ fun ZeusSegmented(
             val x by animateDpAsState(segment * selectedIndex.coerceIn(0, count - 1), ZeusMotion.bouncy(ZeusTheme.reduceMotion), label = "seg_knob")
             Box(
                 modifier = Modifier
-                    .offset(x = x)
+                    .offset { androidx.compose.ui.unit.IntOffset(x.roundToPx(), 0) }
                     .width(segment)
                     .fillMaxHeight()
                     .shadow(ZeusSizes.shadowCard, ZeusShapes.pill, ambientColor = c.glow, spotColor = c.glow)
@@ -508,7 +508,7 @@ fun ZeusSwitch(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean
     ) {
         Box(
             modifier = Modifier
-                .offset(x = knobX)
+                .offset { androidx.compose.ui.unit.IntOffset(knobX.roundToPx(), 0) }
                 .size(ZeusSizes.iconLg)
                 .shadow(ZeusSpacing.xxs, ZeusShapes.circle)
                 .clip(ZeusShapes.circle)
@@ -654,10 +654,9 @@ fun GradientCard(
     ) {
         if (starburst) {
             Starburst(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = ZeusSizes.heroMascot / 2, y = -ZeusSizes.iconXl)
-                    .size(ZeusSizes.stage)
+                modifier = Modifier.matchParentSize(),
+                centerFraction = Offset(0.82f, 0.35f),
+                radiusFraction = 0.75f
             )
         }
         CompositionLocalProvider(LocalContentColor provides c.onAccent) {

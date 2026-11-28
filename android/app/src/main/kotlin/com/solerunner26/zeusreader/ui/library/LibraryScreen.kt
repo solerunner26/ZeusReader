@@ -382,8 +382,16 @@ private fun LibraryGrid(
         }
         item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
             ZeusChipRow(contentPadding = ZeusSpacing.none) {
-                ProgressFilter.entries.forEach { ZeusChip(it.label, progressFilter == it, { onProgressFilter(it) }) }
-                FormatChips(state.selectedFilter, onFilterSelected)
+                val f = state.selectedFilter
+                ZeusChip("All", progressFilter == ProgressFilter.ALL && f == LibraryFormatFilter.ALL, {
+                    onProgressFilter(ProgressFilter.ALL)
+                    onFilterSelected(LibraryFormatFilter.ALL)
+                })
+                ZeusChip(ProgressFilter.READING.label, progressFilter == ProgressFilter.READING, { onProgressFilter(if (progressFilter == ProgressFilter.READING) ProgressFilter.ALL else ProgressFilter.READING) })
+                ZeusChip(ProgressFilter.NEW.label, progressFilter == ProgressFilter.NEW, { onProgressFilter(if (progressFilter == ProgressFilter.NEW) ProgressFilter.ALL else ProgressFilter.NEW) })
+                listOf(LibraryFormatFilter.EPUB to R.string.library_filter_epub, LibraryFormatFilter.PDF to R.string.library_filter_pdf, LibraryFormatFilter.IMAGE_BOOK to R.string.library_filter_images).forEach { (ff, res) ->
+                    ZeusChip(stringResource(res), f == ff, { onFilterSelected(if (f == ff) LibraryFormatFilter.ALL else ff) })
+                }
             }
         }
         if (books.isEmpty()) {

@@ -49,7 +49,7 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import com.solerunner26.zeusreader.ui.theme.ZeusType
 import kotlin.math.roundToInt
 
-/** Vibe check (DESIGN.md §2): paper, size, font, spacing, warm light, one-handed & PDF layout. */
+/** Appearance sheet: page colour, size, font, spacing, warm light, one-handed & PDF layout. */
 @Composable
 fun TypographyBottomSheet(
     settings: ReaderSettings,
