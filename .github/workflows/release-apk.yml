@@ -4,6 +4,15 @@ on:
   push:
     tags:
       - "v*"
+  # Manual release from any branch (used when tags can't be pushed): creates the tag on the run's commit.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create, e.g. v0.10.0-private"
+        required: true
+      name:
+        description: "Release title"
+        required: false
 
 permissions:
   contents: write
@@ -26,5 +35,8 @@ jobs:
       - name: Create GitHub Release with APK
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: ${{ github.event.inputs.name || github.event.inputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
           files: android/app/build/outputs/apk/debug/app-debug.apk
           generate_release_notes: true
