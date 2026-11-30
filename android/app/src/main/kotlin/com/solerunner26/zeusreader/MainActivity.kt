@@ -32,12 +32,19 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+    @javax.inject.Inject
+    lateinit var translationService: com.solerunner26.zeusreader.ml.TranslationService
+
+    @javax.inject.Inject
+    lateinit var dictionaryRepository: com.solerunner26.zeusreader.dictionary.OfflineDictionaryRepository
+
     private val uiConfigViewModel: AppUiConfigViewModel by viewModels()
     private var pendingSharedUris by mutableStateOf<List<Uri>>(emptyList())
     private var crashReportToShow by mutableStateOf<ReaderCrashReport?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.solerunner26.zeusreader.ui.vocab.LanguagePackAutoInstaller.ensure(translationService, dictionaryRepository)
         handleIncomingShareIntent(intent)
         enableEdgeToEdge()
         setContent {

@@ -526,6 +526,40 @@ export default {
       return jsonResponse({ tags, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : "@cf/meta/llama-3.1-8b-instruct" });
     }
 
+    // Context-aware book translation (ZeusReader v0.11): translates a run of consecutive sentences together so
+    // meaning, tone and idioms carry across them, and returns one translation per sentence (aligned).
+    if (path === "/v1/ai/translate" && req.method === "POST") {
+      const body = (await req.json()) as { sentences?: string[]; target?: string; book_title?: string; context_before?: string };
+      const sentences = (body.sentences || []).map((s) => String(s)).slice(0, 24);
+      const lang = body.target === "gu" ? "Gujarati" : body.target === "hi" ? "Hindi" : "";
+      if (!lang || sentences.length === 0) return jsonResponse({ detail: "sentences and target (hi|gu) are required" }, 400);
+      const cacheKey = `ai:tr:v1:${body.target}:${await sha256Hex(new TextEncoder().encode(sentences.join("␞")).buffer)}`;
+      const cached = await env.CACHE.get(cacheKey);
+      if (cached) return jsonResponse({ translations: JSON.parse(cached), model: "workers-ai-cache" });
+      const numbered = sentences.map((s, i) => `${i + 1}. ${s}`).join("\n");
+      const prompt =
+        `You are a literary translator. Translate the numbered sentences from the book "${body.book_title || "a book"}" into natural, fluent ${lang}.\n` +
+        `Preserve the meaning, tone, emotion and idioms of the whole passage — read all sentences first and translate them as connected prose, not word by word. ` +
+        `Keep names, places and technical terms recognisable. Do not add explanations.\n` +
+        (body.context_before ? `Earlier context (do not translate): ${body.context_before.slice(0, 600)}\n` : "") +
+        `Return ONLY a JSON array of exactly ${sentences.length} strings: the ${lang} translation of sentence 1, 2, … in order.\n\n${numbered}`;
+      const raw = await runWorkersAi(env, prompt);
+      let translations: string[] = [];
+      try {
+        const start = raw.indexOf("[");
+        const end = raw.lastIndexOf("]");
+        const parsed = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw);
+        if (Array.isArray(parsed)) translations = parsed.map((t) => String(t).trim());
+      } catch {
+        translations = [];
+      }
+      if (translations.length !== sentences.length || translations.some((t) => !t)) {
+        return jsonResponse({ detail: "AI translation unavailable", model: "none" }, 502);
+      }
+      await env.CACHE.put(cacheKey, JSON.stringify(translations), { expirationTtl: 86400 * 60 });
+      return jsonResponse({ translations, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : "@cf/meta/llama-3-8b-instruct" });
+    }
+
     return jsonResponse({ detail: "Not found" }, 404);
   },
 };

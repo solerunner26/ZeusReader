@@ -121,7 +121,7 @@ fun HomeScreen(
 
     HomeContent(
         books = (libState as? LibraryUiState.Populated)?.books.orEmpty(),
-        featuredSparkText = passagesState.passages.firstOrNull()?.passage?.text,
+        featuredSparkText = passagesState.passages.firstOrNull()?.passage?.text?.let(com.solerunner26.zeusreader.text.IndicText::clean),
         stats = stats,
         onOpenBook = onOpenBook,
         onOpenLibrary = onOpenLibrary,

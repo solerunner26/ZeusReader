@@ -92,9 +92,10 @@ fun PassagesScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val rawState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val uiState = remember(rawState) { rawState.copy(books = rawState.books.map(com.solerunner26.zeusreader.ui.library.BookDetailsStore.of(context)::apply)) }
+    val snackbarHostState = remember { SnackbarHostState() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val hue = com.solerunner26.zeusreader.ui.theme.LocalZeusPalette.current.hueAngle
     LaunchedEffect(viewModel) {

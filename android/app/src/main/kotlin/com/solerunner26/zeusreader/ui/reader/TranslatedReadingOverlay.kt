@@ -254,10 +254,10 @@ fun TranslatedReadingOverlay(
                 })
             }
             SwitchRow(
-                "Use my private server first",
+                "AI translation that keeps the meaning",
                 enginePreference == TranslationEnginePreference.PREFER_PRIVATE_SERVER,
                 { onSelectEnginePreference(if (it) TranslationEnginePreference.PREFER_PRIVATE_SERVER else TranslationEnginePreference.ON_DEVICE_MLKIT) },
-                subtitle = "Falls back to on-device translation when the server is off.",
+                subtitle = "Translates whole passages with context through your ZeusReader server. Falls back to on-device translation when offline.",
                 icon = Icons.Rounded.Cloud
             )
             MenuRow("Try again", icon = Icons.Rounded.Refresh, subtitle = "Translate this chapter again", onClick = { showOptions = false; onRetranslatePassage() })

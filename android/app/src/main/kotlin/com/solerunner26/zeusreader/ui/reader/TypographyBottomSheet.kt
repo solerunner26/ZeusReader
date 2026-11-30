@@ -59,12 +59,14 @@ fun TypographyBottomSheet(
     focusRibbon: Boolean = false,
     onToggleFocusRibbon: (Boolean) -> Unit = {},
     onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isEpub: Boolean = false
 ) {
     ZeusBottomSheet(onDismissRequest = onDismiss, title = "Appearance", subtitle = "Page colour, font, size and comfort") {
         TypographyPanelContent(
             settings = settings,
             isPdfMode = isPdfMode,
+            isEpub = isEpub,
             focusRibbon = focusRibbon,
             onToggleFocusRibbon = onToggleFocusRibbon,
             onSettingsChange = onSettingsChange
@@ -80,7 +82,8 @@ internal fun TypographyPanelContent(
     focusRibbon: Boolean = false,
     onToggleFocusRibbon: (Boolean) -> Unit = {},
     onSettingsChange: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isEpub: Boolean = false
 ) {
     val colors = ZeusTheme.colors
     val type = ZeusTheme.type
@@ -186,7 +189,7 @@ internal fun TypographyPanelContent(
             )
         }
 
-        PageTurnSettings(isPdfMode)
+        PageTurnSettings(isPdfMode, isEpub)
 
         SectionCard(title = "One-handed") {
             SwitchRow("Focus ribbon", focusRibbon, onToggleFocusRibbon, subtitle = "Three bright lines, the rest dimmed")
@@ -217,12 +220,25 @@ internal fun TypographyPanelContent(
 
 /** Page-turn feel: the paper fold animation and the left/right page sound. */
 @Composable
-private fun PageTurnSettings(isPdfMode: Boolean = false) {
+private fun PageTurnSettings(isPdfMode: Boolean = false, isEpub: Boolean = false) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val feel = androidx.compose.runtime.remember(context) { ReaderFeelPrefs(context) }
     var animation by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnAnimation) }
     var sound by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pageTurnSound) }
     var layout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.pdfLayout) }
+    if (isEpub) {
+        var epubLayout by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.epubLayout) }
+        var publisher by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(feel.epubPublisherLayout) }
+        SectionCard(title = "Book layout") {
+            com.solerunner26.zeusreader.ui.components.ZeusSegmented(
+                options = listOf("Pages", "Scroll"),
+                selectedIndex = if (epubLayout == PdfLayout.PAGES) 0 else 1,
+                onSelect = { i -> epubLayout = if (i == 0) PdfLayout.PAGES else PdfLayout.SCROLL; feel.epubLayout = epubLayout }
+            )
+            SwitchRow("Publisher's original layout", publisher, { publisher = it; feel.epubPublisherLayout = it },
+                subtitle = "Off = Zeus reader (same as PDF: tap a word, highlights, page turns). On = the book's own styling and pictures.")
+        }
+    }
     if (isPdfMode) {
         SectionCard(title = "PDF layout") {
             com.solerunner26.zeusreader.ui.components.ZeusSegmented(

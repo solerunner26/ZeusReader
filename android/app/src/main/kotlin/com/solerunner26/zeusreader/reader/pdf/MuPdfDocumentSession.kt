@@ -73,7 +73,7 @@ data class PdfPageText(val chars: List<PdfTextChar>) {
             }
             sb.appendCodePoint(ch.code)
         }
-        return sb.toString().replace(Regex("[ \\t]+"), " ").trim()
+        return com.solerunner26.zeusreader.text.IndicText.clean(sb.toString().replace(Regex("[ \\t]+"), " ").trim())
     }
 
     /** Index of the letter under (or nearest on the same line to) a point, or -1 when nothing is close. */
@@ -539,7 +539,7 @@ class MuPdfDocumentSession(
             while (a > 0 && text[a - 1] !in stops) a--
             var z = at
             while (z < text.length && text[z] !in stops) z++
-            return text.substring(a, minOf(text.length, z + 1)).replace(Regex("\\s+"), " ").trim().take(700)
+            return com.solerunner26.zeusreader.text.IndicText.clean(text.substring(a, minOf(text.length, z + 1)).replace(Regex("\\s+"), " ").trim()).take(700)
         }
 
         fun dehyphenateLines(lines: List<String>): String {

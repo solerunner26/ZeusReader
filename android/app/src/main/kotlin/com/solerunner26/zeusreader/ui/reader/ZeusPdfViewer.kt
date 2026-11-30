@@ -87,7 +87,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** How PDF pages are laid out. */
-enum class PdfLayout(val label: String) { SCROLL("Scroll"), PAGES("Pages") }
+enum class PdfLayout(val label: String) { SCROLL("Scroll"), PAGES("Pages"), BOOK("Book") }
 
 /** Letters [anchor]..[focus] selected on [page]. */
 data class PdfSelection(val page: Int, val anchor: Int, val focus: Int) {

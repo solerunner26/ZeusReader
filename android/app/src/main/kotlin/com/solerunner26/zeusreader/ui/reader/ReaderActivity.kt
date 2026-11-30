@@ -47,10 +47,18 @@ class ReaderActivity : FragmentActivity() {
 
     private val _volumeTurnEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     private val volumeTurnEvents = _volumeTurnEvents.asSharedFlow()
-    private var volumeTurnEnabled: Boolean = true
+    private var volumeTurnEnabled: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // v0.11: volume keys go back to controlling volume. Turn the old "on" setting off once;
+        // readers can switch it back on in Appearance.
+        val feelPrefs = getSharedPreferences("zeus_reader_feel", MODE_PRIVATE)
+        if (!feelPrefs.getBoolean("volume_keys_reset_v011", false)) {
+            feelPrefs.edit().putBoolean("volume_keys_reset_v011", true).apply()
+            lifecycleScope.launch { preferencesRepository.update { it.copy(volumeKeyPageTurn = false) } }
+        }
 
         lifecycleScope.launch {
             preferencesRepository.settings.collect { settings ->

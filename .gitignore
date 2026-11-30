@@ -59,3 +59,6 @@ relay/.wrangler/
 android/app/src/test/snapshots/sunset/
 android/app/src/test/snapshots/stormlight/
 android/.kotlin/
+
+# Shared debug signing key (in-app updates need one key across all builds)
+!android/app/zeus-debug.keystore

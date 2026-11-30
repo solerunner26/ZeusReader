@@ -64,6 +64,7 @@ sealed interface PdfReaderUiState {
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PdfReaderViewModel @Inject constructor(
+    @param:dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context,
     private val libraryRepository: LibraryRepository,
     private val preferencesRepository: ReaderPreferencesRepository,
     private val dictionaryRepository: OfflineDictionaryRepository,
@@ -72,6 +73,10 @@ class PdfReaderViewModel @Inject constructor(
     private val passageRepository: PassageRepository,
     private val activeCoverHueHolder: ActiveCoverHueHolder
 ) : ViewModel() {
+
+    init {
+        translatedReadingEngine.serverDelegate = RelayTranslationDelegate(appContext) { currentTitle }
+    }
 
     private var session: MuPdfDocumentSession? = null
     private val editionIdFlow = MutableStateFlow<String?>(null)
@@ -182,7 +187,7 @@ class PdfReaderViewModel @Inject constructor(
     private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
-    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
+    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.PREFER_PRIVATE_SERVER)
     val translationEnginePreference: StateFlow<TranslationEnginePreference> = _translationEnginePreference.asStateFlow()
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
@@ -341,6 +346,54 @@ class PdfReaderViewModel @Inject constructor(
                     updatedAtEpochMs = now
                 )
             )
+        }
+    }
+
+    // ---------------------------------------------------------------- PDF "Book" mode (reflowed text)
+    private val _bookPages = MutableStateFlow<Map<Int, TextChapter>>(emptyMap())
+    val bookPages: StateFlow<Map<Int, TextChapter>> = _bookPages.asStateFlow()
+    private val loadingBookPages = java.util.Collections.synchronizedSet(HashSet<Int>())
+
+    /** Turns page [i]'s text blocks into clean paragraphs for the text view. */
+    fun requestBookPage(i: Int) {
+        if (i < 0 || i >= totalPages || _bookPages.value.containsKey(i) || !loadingBookPages.add(i)) return
+        viewModelScope.launch {
+            val text = pageText(i)
+            val paragraphs = text.chars.indices.groupBy { text.chars[it].block }.values
+                .map { idx -> text.textBetween(idx.first(), idx.last()) }
+                .map { it.replace('\n', ' ').trim() }
+                .filter { it.isNotBlank() }
+            _bookPages.value = _bookPages.value + (i to TextChapter(i, "Page ${i + 1}", paragraphs.ifEmpty { listOf("(This page has no text — switch to Pages or Scroll to see it.)") }))
+        }
+    }
+
+    val bookMarks: StateFlow<List<TextMark>> by lazy {
+        highlights.map { list -> list.mapNotNull { TextMarkCodec.decode(it.id, it.locatorJson) } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+
+    fun addBookMark(page: Int, paragraph: Int, from: Int, to: Int, text: String, color: MarkColor) {
+        val editionId = editionIdFlow.value ?: return
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            libraryRepository.saveHighlight(
+                HighlightEntity(
+                    id = UUID.randomUUID().toString(), editionId = editionId,
+                    locatorJson = TextMarkCodec.encode(page, paragraph, from, to, color),
+                    selectedText = text, note = "", pageNumber = page + 1,
+                    createdAtEpochMs = now, updatedAtEpochMs = now
+                )
+            )
+        }
+    }
+
+    /** Book language for typography, from the current page's text. */
+    fun bookLanguage(): String {
+        val sample = _bookPages.value.values.firstOrNull()?.paragraphs?.joinToString(" ").orEmpty()
+        return when {
+            sample.any { it in '\u0A80'..'\u0AFF' } -> "gu"
+            sample.any { it in '\u0900'..'\u097F' } -> "hi"
+            else -> "en"
         }
     }
 
@@ -630,7 +683,7 @@ class PdfReaderViewModel @Inject constructor(
                             currentPage = pageIndex,
                             pageCount = totalPages,
                             bitmap = previous?.bitmap,
-                            reflowedText = extracted,
+                            reflowedText = com.solerunner26.zeusreader.text.IndicText.clean(extracted),
                             isRenderingPage = false,
                             initialScale = scale,
                             initialScrollX = scrollX,
@@ -756,7 +809,7 @@ class PdfReaderViewModel @Inject constructor(
         if (raw.isBlank() || raw.startsWith("No selectable text detected")) {
             return ""
         }
-        return SentenceSegmenter.stripHeadersAndFooters(raw)
+        return com.solerunner26.zeusreader.text.IndicText.clean(SentenceSegmenter.stripHeadersAndFooters(raw))
     }
 
     override fun onCleared() {

@@ -114,7 +114,9 @@ fun SavePassageBottomSheet(
     bookTitle: String = "",
     author: String = "",
     language: String = "en",
-    canSave: Boolean = true
+    canSave: Boolean = true,
+    /** When set, Save passes the (possibly edited) quote text instead of using [quotePreview]. */
+    onSaveText: ((folderId: String?, note: String?, share: Boolean, text: String) -> Unit)? = null
 ) {
     val type = ZeusTheme.type
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
@@ -122,6 +124,11 @@ fun SavePassageBottomSheet(
     var showNote by remember { mutableStateOf(false) }
     var showNewFolderInput by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var quoteText by remember(quotePreview) { mutableStateOf(com.solerunner26.zeusreader.text.IndicText.clean(quotePreview)) }
+    var editing by remember { mutableStateOf(false) }
+    val save: (String?, String?, Boolean) -> Unit = { folder, n, share ->
+        if (onSaveText != null) onSaveText(folder, n, share, quoteText.trim()) else onSave(folder, n, share)
+    }
 
     ZeusBottomSheet(
         onDismissRequest = onDismiss,
@@ -130,7 +137,10 @@ fun SavePassageBottomSheet(
         modifier = Modifier.testTag("save_passage_sheet")
     ) {
         if (canSave) {
-            QuoteCardPreview(QuoteShare(quotePreview, bookTitle, author, language), maxLines = 7)
+            QuoteCardPreview(QuoteShare(quoteText, bookTitle, author, language), maxLines = 7)
+            if (editing) {
+                ZeusTextField(value = quoteText, onValueChange = { quoteText = it }, label = "Quote text", singleLine = false, minLines = 3, maxLines = 8, modifier = Modifier.fillMaxWidth())
+            }
         } else {
             Text(quotePreview, style = type.body, color = ZeusTheme.colors.muted)
         }
@@ -143,6 +153,7 @@ fun SavePassageBottomSheet(
                 }
                 ZeusChip("New collection", showNewFolderInput, { showNewFolderInput = !showNewFolderInput }, icon = Icons.Rounded.Add)
                 ZeusChip("Note", showNote, { showNote = !showNote }, outline = !showNote)
+                ZeusChip("Edit text", editing, { editing = !editing }, outline = !editing)
             }
             if (showNewFolderInput) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
@@ -164,14 +175,14 @@ fun SavePassageBottomSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
                 SecondaryButton(
                     label = "Save",
-                    onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, false) },
+                    onClick = { save(selectedFolderId, note.takeIf { it.isNotBlank() }, false) },
                     height = ZeusSpacing.primaryButtonHeight,
                     modifier = Modifier.weight(1f)
                 )
                 PrimaryButton(
                     label = "Save & share",
                     icon = Icons.Rounded.Share,
-                    onClick = { onSave(selectedFolderId, note.takeIf { it.isNotBlank() }, true) },
+                    onClick = { save(selectedFolderId, note.takeIf { it.isNotBlank() }, true) },
                     modifier = Modifier.weight(1f)
                 )
             }

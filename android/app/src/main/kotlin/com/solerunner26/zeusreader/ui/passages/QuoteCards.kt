@@ -54,7 +54,7 @@ fun bookForPassage(passage: PassageEntity, books: List<LibraryBookSummary>): Lib
 fun PassageEntity.toQuoteShare(books: List<LibraryBookSummary>): QuoteShare {
     val book = bookForPassage(this, books)
     return QuoteShare(
-        text = text,
+        text = com.solerunner26.zeusreader.text.IndicText.clean(text),
         bookTitle = book?.title ?: chapterTitle.orEmpty(),
         author = book?.authors.orEmpty(),
         language = language,

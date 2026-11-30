@@ -81,6 +81,11 @@ class EpubReaderViewModel @Inject constructor(
 
     private var currentBookTitle: String = ""
 
+    init {
+        // Context-aware AI translation through the reader's relay (falls back to on-device automatically).
+        translatedReadingEngine.serverDelegate = RelayTranslationDelegate(context) { currentBookTitle }
+    }
+
     private val _dictionaryResult = MutableStateFlow<DictionaryLookupResult?>(null)
     val dictionaryResult: StateFlow<DictionaryLookupResult?> = _dictionaryResult.asStateFlow()
 
@@ -148,6 +153,106 @@ class EpubReaderViewModel @Inject constructor(
                     updatedAtEpochMs = now
                 )
             )
+        }
+    }
+
+    // ---------------------------------------------------------------- Zeus text view (same reader as PDF)
+    private val _textChapters = MutableStateFlow<Map<Int, TextChapter>>(emptyMap())
+    val textChapters: StateFlow<Map<Int, TextChapter>> = _textChapters.asStateFlow()
+    private val loadingChapters = java.util.Collections.synchronizedSet(HashSet<Int>())
+    private val _textJumps = kotlinx.coroutines.flow.MutableSharedFlow<TextPos>(extraBufferCapacity = 8)
+    val textJumps: kotlinx.coroutines.flow.SharedFlow<TextPos> = _textJumps
+    private val _textQuery = MutableStateFlow("")
+    val textQuery: StateFlow<String> = _textQuery.asStateFlow()
+
+    /** Number of chapters (the book's reading order). */
+    fun chapterCount(): Int = session?.publication?.readingOrder?.size ?: 0
+
+    private fun chapterHref(i: Int): String? = session?.publication?.readingOrder?.getOrNull(i)?.href?.toString()
+
+    private fun chapterIndexOf(href: String?): Int {
+        val clean = href?.substringBefore('#') ?: return 0
+        return session?.publication?.readingOrder?.indexOfFirst { it.href.toString().substringBefore('#') == clean }?.coerceAtLeast(0) ?: 0
+    }
+
+    /** Loads a chapter's paragraphs (cleaned) once. */
+    fun requestChapter(i: Int) {
+        val active = session ?: return
+        if (i < 0 || i >= chapterCount() || _textChapters.value.containsKey(i) || !loadingChapters.add(i)) return
+        viewModelScope.launch {
+            val href = chapterHref(i)
+            val paragraphs = toParagraphs(active.extractSectionPlainText(href))
+            val title = (_uiState.value as? EpubReaderUiState.Ready)?.tocItems
+                ?.firstOrNull { it.href.substringBefore('#') == href?.substringBefore('#') }?.title ?: "Chapter ${i + 1}"
+            _textChapters.value = _textChapters.value + (i to TextChapter(i, title, paragraphs.ifEmpty { listOf(" ") }))
+        }
+    }
+
+    /** Where to open the text view: last Zeus position, else the saved engine position. */
+    fun textStart(): TextPos {
+        val saved = context.getSharedPreferences("zeus_text_pos", Context.MODE_PRIVATE).getString(editionIdFlow.value, null)
+        saved?.split(':')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 2 }?.let { return TextPos(it[0], it[1]) }
+        return TextPos(chapterIndexOf(latestLocator?.href?.toString()), 0)
+    }
+
+    /** The text view moved: remember it, update progress / chapter title, keep translation & listen in sync. */
+    fun onTextPosition(pos: TextPos) {
+        val id = editionIdFlow.value ?: return
+        context.getSharedPreferences("zeus_text_pos", Context.MODE_PRIVATE).edit().putString(id, "${pos.chapter}:${pos.paragraph}").apply()
+        val pub = session?.publication ?: return
+        val link = pub.readingOrder.getOrNull(pos.chapter) ?: return
+        val size = _textChapters.value[pos.chapter]?.paragraphs?.size?.coerceAtLeast(1) ?: 1
+        val progression = pos.paragraph.toDouble() / size
+        val total = (pos.chapter + progression) / pub.readingOrder.size.coerceAtLeast(1)
+        val base = pub.locatorFromLink(link) ?: return
+        onLocatorChanged(base.copyWithLocations(progression = progression, totalProgression = total).copy(title = _textChapters.value[pos.chapter]?.title ?: base.title))
+    }
+
+    fun jumpToHref(href: String) { _textJumps.tryEmit(TextPos(chapterIndexOf(href), 0)) }
+
+    fun jumpToSearchHit(locator: Locator, query: String) {
+        _textQuery.value = query
+        val c = chapterIndexOf(locator.href.toString())
+        requestChapter(c)
+        val para = _textChapters.value[c]?.paragraphs?.indexOfFirst { it.contains(query, ignoreCase = true) }?.coerceAtLeast(0) ?: 0
+        _textJumps.tryEmit(TextPos(c, para))
+    }
+
+    fun clearTextQuery() { _textQuery.value = "" }
+
+    /** Highlights on exact letters of the text view (stored in HighlightEntity.locatorJson, no schema change). */
+    val textMarks: StateFlow<List<TextMark>> by lazy {
+        highlights
+            .map { list -> list.mapNotNull { TextMarkCodec.decode(it.id, it.locatorJson) } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+
+    fun addTextMark(chapter: Int, paragraph: Int, from: Int, to: Int, text: String, color: MarkColor) {
+        val editionId = editionIdFlow.value ?: return
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            libraryRepository.saveHighlight(
+                HighlightEntity(
+                    id = UUID.randomUUID().toString(),
+                    editionId = editionId,
+                    locatorJson = TextMarkCodec.encode(chapter, paragraph, from, to, color),
+                    selectedText = text,
+                    note = "",
+                    chapterTitle = _textChapters.value[chapter]?.title.orEmpty(),
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now
+                )
+            )
+        }
+    }
+
+    /** Book language for typography ("hi", "gu" or "en"), from the first loaded chapter. */
+    fun detectedLanguage(): String {
+        val sample = _textChapters.value.values.firstOrNull()?.paragraphs?.take(5)?.joinToString(" ").orEmpty()
+        return when {
+            sample.any { it in '\u0A80'..'\u0AFF' } -> "gu"
+            sample.any { it in '\u0900'..'\u097F' } -> "hi"
+            else -> "en"
         }
     }
 
@@ -219,7 +324,7 @@ class EpubReaderViewModel @Inject constructor(
     private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
-    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
+    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.PREFER_PRIVATE_SERVER)
     val translationEnginePreference: StateFlow<TranslationEnginePreference> = _translationEnginePreference.asStateFlow()
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
@@ -401,8 +506,13 @@ class EpubReaderViewModel @Inject constructor(
         }
     }
 
+    /** Last search, so the text view can mark it. */
+    var lastSearchQuery: String = ""
+        private set
+
     fun search(query: String) {
         val active = session ?: return
+        lastSearchQuery = query.trim()
         viewModelScope.launch {
             _isSearching.value = true
             try {

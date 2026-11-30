@@ -88,6 +88,9 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import com.solerunner26.zeusreader.ui.theme.ZeusType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,10 +121,14 @@ fun PdfReaderScreen(
     val ocrNotice by viewModel.ocrNotice.collectAsStateWithLifecycle()
     val bookGlossary by viewModel.bookGlossary.collectAsStateWithLifecycle()
     val passageFolders by viewModel.passageFolders.collectAsStateWithLifecycle()
-    val bookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val rawBookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val bookDetailsCtx = androidx.compose.ui.platform.LocalContext.current
+    val bookInfo = remember(rawBookInfo) { rawBookInfo?.let { com.solerunner26.zeusreader.ui.library.BookDetailsStore.of(bookDetailsCtx).apply(it) } }
     val pageSizes by viewModel.pageSizes.collectAsStateWithLifecycle()
     val pageMarks by viewModel.pageMarks.collectAsStateWithLifecycle()
     val activeQuery by viewModel.activeQuery.collectAsStateWithLifecycle()
+    val bookPages by viewModel.bookPages.collectAsStateWithLifecycle()
+    val bookMarks by viewModel.bookMarks.collectAsStateWithLifecycle()
     val viewerSource = remember(viewModel) {
         PdfViewerSource(
             renderPage = viewModel::renderPageImage,
@@ -162,6 +169,26 @@ fun PdfReaderScreen(
     }
     var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
 
+    val handleSelection: (SelectionAction, String, String) -> Unit = { action, text, sentence ->
+        when (action) {
+            SelectionAction.COPY -> {
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("ZeusReader", text))
+            }
+            SelectionAction.QUOTE -> {
+                selectedTextBuffer = text
+                showSavePassageSheet = true
+            }
+            SelectionAction.TRANSLATE -> {
+                selectedTextBuffer = sentence
+                zapWord = text.split(Regex("\\s+")).firstOrNull { it.isNotBlank() }?.trim { !it.isLetterOrDigit() && it != '-' }.orEmpty()
+                viewModel.lookupWord(zapWord, sentence)
+                showDictionarySheet = true
+            }
+            SelectionAction.LISTEN -> listenText = text
+            SelectionAction.HIGHLIGHT -> Unit
+        }
+    }
     val widthPx = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1080)
 
     // Page turns: paper fold animation over a snapshot of the page, plus a left/right paper sound.
@@ -249,8 +276,11 @@ fun PdfReaderScreen(
             showSavePassageSheet = true
         },
         ReaderTool("Highlights", Icons.Rounded.BorderColor) { showHighlightsSheet = true },
-        ReaderTool(if (textSelectionMode) "Page view" else "Text view", Icons.Rounded.DocumentScanner, enabled = ready != null, active = textSelectionMode) {
-            textSelectionMode = !textSelectionMode
+        ReaderTool(if (pdfLayout == PdfLayout.BOOK) "Page view" else "Book mode", Icons.Rounded.DocumentScanner, enabled = ready != null, active = pdfLayout == PdfLayout.BOOK) {
+            // Book mode: the page's text flows at any size (best for small Hindi/Gujarati print).
+            textSelectionMode = false
+            pdfLayout = if (pdfLayout == PdfLayout.BOOK) PdfLayout.SCROLL else PdfLayout.BOOK
+            feel.pdfLayout = pdfLayout
         }
     )
     val fly = ready?.takeIf { it.pageCount > 1 }?.let { r ->
@@ -415,6 +445,50 @@ fun PdfReaderScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                } else if (pdfLayout == PdfLayout.BOOK) {
+                    val lang = viewModel.bookLanguage()
+                    val baseSize = ZeusType.readingSize(settings.fontSizePercent) * (if (lang == "en") 1f else 1.15f)
+                    val look = TextLook(
+                        style = ZeusType.readingFor(lang, ZeusTheme.type.reading.copy(fontFamily = settings.fontChoice.toComposeFontFamily(), fontSize = baseSize, lineHeight = baseSize * settings.lineHeightMultiplier)),
+                        ink = settings.theme.textColor,
+                        paper = settings.theme.backgroundColor,
+                        marginPx = with(androidx.compose.ui.platform.LocalDensity.current) { settings.horizontalMarginDp.dp.toPx() }
+                    )
+                    val bookJumps = remember { viewModel.pageJumps.map { TextPos(it, 0) } }
+                    Box(Modifier.fillMaxSize()) {
+                        ZeusTextViewer(
+                            chapterCount = state.pageCount,
+                            chapters = bookPages,
+                            requestChapter = viewModel::requestBookPage,
+                            layout = PdfLayout.SCROLL,
+                            start = remember { TextPos(state.currentPage, 0) },
+                            look = look,
+                            fontScale = 1f,
+                            onFontScale = { f -> viewModel.updateSettings { it.copy(fontSizePercent = (it.fontSizePercent * f).roundToInt().coerceIn(60, 260)) } },
+                            marks = bookMarks,
+                            searchQuery = activeQuery,
+                            jumps = bookJumps,
+                            onPosition = { pos -> viewModel.viewerPageChanged(pos.chapter, 1f) },
+                            onTurn = { _, doTurn -> doTurn() },
+                            onWordTap = { tap -> wordTap = tap; viewModel.showWord(tap.word, tap.sentence) },
+                            onTapEmpty = { wordTap = null },
+                            onSelectionAction = { action, page, paragraph, text, sentence, color, from, to ->
+                                if (action == SelectionAction.HIGHLIGHT) viewModel.addBookMark(page, paragraph, from, to, text, color ?: MarkColor.YELLOW)
+                                else handleSelection(action, text, sentence)
+                            }
+                        )
+                        wordTap?.let { tap ->
+                            WordBubble(
+                                tap = tap, meaning = wordMeaning, language = targetLanguage,
+                                onSelectLanguage = viewModel::setWordLanguage,
+                                onTranslateSentence = { viewModel.wordMeaning.translateSentence(targetLanguage) },
+                                onSave = { viewModel.saveTappedWord(tap.sentence) },
+                                onMore = { openFullDictionary(tap) },
+                                onDismiss = { wordTap = null },
+                                onSaveQuote = { selectedTextBuffer = tap.sentence; wordTap = null; showSavePassageSheet = true }
+                            )
                         }
                     }
                 } else {
@@ -648,11 +722,12 @@ fun PdfReaderScreen(
             quotePreview = quote.ifBlank { "Long-press to select a passage, or tap any word and press ❝ in its bubble to save that sentence." },
             folders = passageFolders,
             onCreateFolder = viewModel::createPassageFolder,
-            onSave = { folderId, note, share ->
-                if (quote.isNotBlank()) {
-                    viewModel.savePassage(text = quote, originalText = quote, language = quoteLang, folderId = folderId, note = note)
+            onSave = { _, _, _ -> },
+            onSaveText = { folderId, note, share, edited ->
+                if (edited.isNotBlank()) {
+                    viewModel.savePassage(text = edited, originalText = quote, language = quoteLang, folderId = folderId, note = note)
                     if (share) {
-                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(quote, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
+                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(edited, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
                         scope.launch { runCatching { com.solerunner26.zeusreader.ui.passages.shareQuoteCards(context, listOf(q), cardHue) } }
                     }
                 }

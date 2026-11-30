@@ -65,6 +65,11 @@ import org.readium.r2.navigator.epub.EpubNavigatorFactory
 import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.unit.dp
+import com.solerunner26.zeusreader.ui.theme.ZeusType
+import kotlin.math.roundToInt
 
 @Composable
 fun EpubReaderScreen(
@@ -93,7 +98,9 @@ fun EpubReaderScreen(
     val dictionaryResult by viewModel.dictionaryResult.collectAsStateWithLifecycle()
     val sentenceTranslation by viewModel.sentenceTranslation.collectAsStateWithLifecycle()
     val passageFolders by viewModel.passageFolders.collectAsStateWithLifecycle()
-    val bookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val rawBookInfo by viewModel.bookInfo.collectAsStateWithLifecycle()
+    val bookDetailsCtx = androidx.compose.ui.platform.LocalContext.current
+    val bookInfo = remember(rawBookInfo) { rawBookInfo?.let { com.solerunner26.zeusreader.ui.library.BookDetailsStore.of(bookDetailsCtx).apply(it) } }
     val context = androidx.compose.ui.platform.LocalContext.current
     val cardHue = ZeusTheme.colors.pack.hue
     val scope = rememberCoroutineScope()
@@ -134,10 +141,20 @@ fun EpubReaderScreen(
     val turnSounds = rememberPageTurnSounds()
     val animationAllowed = pageTurnAnimationAllowed(true)
     var pageHost by remember { mutableStateOf<View?>(null) }
+    var zeusMode by remember { mutableStateOf(!feel.epubPublisherLayout) }
+    var textLayout by remember { mutableStateOf(feel.epubLayout) }
+    val textTurns = remember { kotlinx.coroutines.flow.MutableSharedFlow<Boolean>(extraBufferCapacity = 4) }
+    val textLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val textChapters by viewModel.textChapters.collectAsStateWithLifecycle()
+    val textMarks by viewModel.textMarks.collectAsStateWithLifecycle()
+    val textQuery by viewModel.textQuery.collectAsStateWithLifecycle()
     var lastOwnTurnAt by remember { mutableStateOf(0L) }
     val turn: (Boolean) -> Unit = { forward ->
         val nav = navigatorRef
-        if (nav != null) {
+        if (zeusMode) {
+            wordTap = null
+            textTurns.tryEmit(forward)
+        } else if (nav != null) {
             scope.launch {
                 wordTap = null
                 val snap = if (animationAllowed && feel.pageTurnAnimation && !translatedModeEnabled && pageTurn.snapshot == null) {
@@ -248,7 +265,7 @@ fun EpubReaderScreen(
             current = currentIdx,
             unitLabel = "chapters",
             labelFor = { i -> toc.getOrNull(i)?.title.orEmpty() },
-            onJump = { i -> toc.getOrNull(i)?.let { navigatorRef?.go(it.link, animated = true) } }
+            onJump = { i -> toc.getOrNull(i)?.let { if (zeusMode) viewModel.jumpToHref(it.href) else navigatorRef?.go(it.link, animated = true) } }
         )
     }
 
@@ -281,6 +298,80 @@ fun EpubReaderScreen(
             is EpubReaderUiState.Ready -> {
                 val containerId = remember { View.generateViewId() }
                 Box(Modifier.fillMaxSize().padding(vertical = ZeusSpacing.md)) {
+                if (zeusMode) {
+                    val lang = viewModel.detectedLanguage()
+                    val baseSize = ZeusType.readingSize(settings.fontSizePercent) * (if (lang == "en") 1f else 1.15f)
+                    val look = TextLook(
+                        style = ZeusType.readingFor(lang, ZeusTheme.type.reading.copy(fontFamily = settings.fontChoice.toComposeFontFamily(), fontSize = baseSize, lineHeight = baseSize * settings.lineHeightMultiplier)),
+                        ink = settings.theme.textColor,
+                        paper = settings.theme.backgroundColor,
+                        marginPx = with(androidx.compose.ui.platform.LocalDensity.current) { settings.horizontalMarginDp.dp.toPx() }
+                    )
+                    Box(
+                        Modifier.fillMaxSize().drawWithContent {
+                            textLayer.record { this@drawWithContent.drawContent() }
+                            drawLayer(textLayer)
+                        }
+                    ) {
+                        ZeusTextViewer(
+                            chapterCount = viewModel.chapterCount(),
+                            chapters = textChapters,
+                            requestChapter = viewModel::requestChapter,
+                            layout = textLayout,
+                            start = remember(state.editionId) { viewModel.textStart() },
+                            look = look,
+                            fontScale = 1f,
+                            onFontScale = { f -> viewModel.updateSettings { it.copy(fontSizePercent = (it.fontSizePercent * f).roundToInt().coerceIn(60, 260)) } },
+                            marks = textMarks,
+                            searchQuery = textQuery,
+                            jumps = viewModel.textJumps,
+                            onPosition = viewModel::onTextPosition,
+                            onTurn = { forward, doTurn ->
+                                scope.launch {
+                                    val snap = if (textLayout == PdfLayout.PAGES && animationAllowed && feel.pageTurnAnimation && pageTurn.snapshot == null) {
+                                        runCatching { textLayer.toImageBitmap() }.getOrNull()
+                                    } else null
+                                    if (doTurn()) {
+                                        if (feel.pageTurnSound) turnSounds.play(forward)
+                                        pageTurn.play(snap, forward)
+                                    }
+                                }
+                            },
+                            onWordTap = { tap -> wordTap = tap; viewModel.showWord(tap) },
+                            onTapEmpty = { wordTap = null },
+                            onSelectionAction = { action, chapter, paragraph, text, sentence, color, from, to ->
+                                when (action) {
+                                    SelectionAction.COPY -> {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("ZeusReader", text))
+                                    }
+                                    SelectionAction.HIGHLIGHT -> viewModel.addTextMark(chapter, paragraph, from, to, text, color ?: MarkColor.YELLOW)
+                                    SelectionAction.QUOTE -> { selectionSnippet = text; showSavePassageSheet = true }
+                                    SelectionAction.TRANSLATE -> {
+                                        selectionSnippet = sentence
+                                        zapWord = text.split(Regex("\\s+")).firstOrNull { it.isNotBlank() }?.trim { !it.isLetterOrDigit() && it != '-' }.orEmpty()
+                                        viewModel.lookupWord(zapWord, sentence)
+                                        showDictionarySheet = true
+                                    }
+                                    SelectionAction.LISTEN -> listenText = text
+                                }
+                            },
+                            turnRequests = textTurns
+                        )
+                        WordBubbleFor(wordTap, wordMeaning, targetLanguage, viewModel, onClose = { wordTap = null }, onMore = { tap ->
+                            wordTap = null
+                            zapWord = tap.word
+                            selectionSnippet = tap.sentence
+                            viewModel.lookupWord(tap.word, tap.sentence)
+                            showDictionarySheet = true
+                        }, onQuote = { tap ->
+                            selectionSnippet = tap.sentence
+                            wordTap = null
+                            showSavePassageSheet = true
+                        })
+                    }
+                    PageTurnOverlay(pageTurn)
+                } else {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -337,6 +428,7 @@ fun EpubReaderScreen(
                             showSavePassageSheet = true
                         }
                     )
+                }
                 }
                 }
 
@@ -417,7 +509,7 @@ fun EpubReaderScreen(
             currentTitle = ready.currentChapterTitle,
             onDismiss = { showTocSheet = false },
             onSelect = { item ->
-                navigatorRef?.go(item.link, animated = true)
+                if (zeusMode) viewModel.jumpToHref(item.href) else navigatorRef?.go(item.link, animated = true)
                 showTocSheet = false
             }
         )
@@ -429,7 +521,7 @@ fun EpubReaderScreen(
             onSearch = viewModel::search,
             onDismiss = { showSearchSheet = false },
             onSelect = { match ->
-                navigatorRef?.go(match.locator, animated = true)
+                if (zeusMode) viewModel.jumpToSearchHit(match.locator, viewModel.lastSearchQuery) else navigatorRef?.go(match.locator, animated = true)
                 showSearchSheet = false
             }
         )
@@ -441,7 +533,12 @@ fun EpubReaderScreen(
             focusRibbon = focusRibbonEnabled,
             onToggleFocusRibbon = { focusRibbonEnabled = it },
             onSettingsChange = viewModel::updateSettings,
-            onDismiss = { showTypographySheet = false }
+            onDismiss = {
+                showTypographySheet = false
+                zeusMode = !feel.epubPublisherLayout
+                textLayout = feel.epubLayout
+            },
+            isEpub = true
         )
     }
     if (showHighlightsSheet) {
@@ -483,11 +580,12 @@ fun EpubReaderScreen(
             quotePreview = quote.ifBlank { "Long-press to select a passage, or tap any word and press ❝ in its bubble to save that sentence." },
             folders = passageFolders,
             onCreateFolder = viewModel::createPassageFolder,
-            onSave = { folderId, note, share ->
-                if (quote.isNotBlank()) {
-                    viewModel.savePassage(text = quote, originalText = quote, language = quoteLang, folderId = folderId, note = note)
+            onSave = { _, _, _ -> },
+            onSaveText = { folderId, note, share, edited ->
+                if (edited.isNotBlank()) {
+                    viewModel.savePassage(text = edited, originalText = quote, language = quoteLang, folderId = folderId, note = note)
                     if (share) {
-                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(quote, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
+                        val q = com.solerunner26.zeusreader.ui.passages.QuoteShare(edited, info?.title ?: title, info?.authors.orEmpty(), quoteLang, info?.coverPath)
                         scope.launch { runCatching { com.solerunner26.zeusreader.ui.passages.shareQuoteCards(context, listOf(q), cardHue) } }
                     }
                 }
@@ -556,3 +654,28 @@ private fun EpubSearchBottomSheet(
 
 /** A page change this long after our own turn came from a swipe, so it still deserves the sound. */
 private const val SWIPE_SOUND_GAP_MS = 700L
+
+/** The tap-a-word bubble wired to the EPUB view model. */
+@Composable
+private fun WordBubbleFor(
+    tap: WordTap?,
+    meaning: WordMeaning,
+    language: com.solerunner26.zeusreader.ml.StudyTargetLanguage,
+    viewModel: EpubReaderViewModel,
+    onClose: () -> Unit,
+    onMore: (WordTap) -> Unit,
+    onQuote: (WordTap) -> Unit
+) {
+    tap ?: return
+    WordBubble(
+        tap = tap,
+        meaning = meaning,
+        language = language,
+        onSelectLanguage = viewModel::setWordLanguage,
+        onTranslateSentence = { viewModel.wordMeaning.translateSentence(language) },
+        onSave = { viewModel.saveTappedWord(tap) },
+        onMore = { onMore(tap) },
+        onDismiss = onClose,
+        onSaveQuote = { onQuote(tap) }
+    )
+}

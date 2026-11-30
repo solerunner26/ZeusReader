@@ -41,8 +41,19 @@ class LibraryViewModel @Inject constructor(
     private val libraryImporter: LibraryImporter,
     private val watchedFolderManager: WatchedFolderManager,
     private val coverExtractor: BookCoverAndMetadataExtractor? = null,
-    private val libraryDao: LibraryDao? = null
+    private val libraryDao: LibraryDao? = null,
+    @param:dagger.hilt.android.qualifiers.ApplicationContext private val appContext: android.content.Context? = null
 ) : ViewModel() {
+
+    /** Corrected titles/authors (from each book's own metadata or the reader's edits). */
+    private val details = appContext?.let { BookDetailsStore.of(it) }
+    private val detailsVersion = MutableStateFlow(0)
+
+    /** Saves the reader's own title / author / genre for a book. */
+    fun editDetails(book: LibraryBookSummary, title: String, authors: String, genre: String) {
+        details?.put(book.editionId, BookDetailsStore.Details(title.trim().ifBlank { book.title }, authors.trim(), genre, manual = true))
+        detailsVersion.value++
+    }
 
     private val searchQuery = MutableStateFlow("")
     private val formatFilter = MutableStateFlow(LibraryFormatFilter.ALL)
@@ -79,7 +90,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     val uiState: StateFlow<LibraryUiState> =
-        combine(booksFlow, searchQuery, formatFilter, _selectedRackCategory) { books, query, filter, rack ->
+        combine(combine(booksFlow, detailsVersion) { b, _ -> details?.let { d -> b.map(d::apply) } ?: b }, searchQuery, formatFilter, _selectedRackCategory) { books, query, filter, rack ->
             val byFormat = when (filter) {
                 LibraryFormatFilter.ALL -> books
                 LibraryFormatFilter.EPUB -> books.filter { it.primaryFormat.equals("EPUB", ignoreCase = true) }
@@ -125,6 +136,13 @@ class LibraryViewModel @Inject constructor(
     fun refreshCoversAndMetadata(books: List<LibraryBookSummary>) {
         val extractor = coverExtractor ?: return
         val dao = libraryDao ?: return
+        details?.let { store ->
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                var learned = false
+                books.forEach { b -> if (store.get(b.editionId) == null) { runCatching { store.learnFromFile(b) }; learned = true } }
+                if (learned) detailsVersion.value++
+            }
+        }
         viewModelScope.launch {
             books.filter { it.coverPath.isNullOrBlank() || it.authors.isBlank() || it.category == "General" }
                 .forEach { book ->

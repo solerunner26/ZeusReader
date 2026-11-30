@@ -35,6 +35,14 @@ class ReaderFeelPrefs(context: Context) {
     var pageTurnAnimation: Boolean
         get() = prefs.getBoolean("page_turn_animation", true)
         set(value) = prefs.edit().putBoolean("page_turn_animation", value).apply()
+    /** EPUB: show the publisher's own layout (old engine) instead of the Zeus text view. */
+    var epubPublisherLayout: Boolean
+        get() = prefs.getBoolean("epub_publisher_layout", false)
+        set(value) = prefs.edit().putBoolean("epub_publisher_layout", value).apply()
+    var epubLayout: PdfLayout
+        get() = runCatching { PdfLayout.valueOf(prefs.getString("epub_layout", PdfLayout.PAGES.name)!!) }.getOrDefault(PdfLayout.PAGES)
+        set(value) = prefs.edit().putString("epub_layout", value.name).apply()
+
     /** PDF layout: one long scroll (default) or one page at a time with page turns. */
     var pdfLayout: PdfLayout
         get() = runCatching { PdfLayout.valueOf(prefs.getString("pdf_layout", PdfLayout.SCROLL.name)!!) }.getOrDefault(PdfLayout.SCROLL)
@@ -48,7 +56,7 @@ class ReaderFeelPrefs(context: Context) {
  * Paper page-turn sounds. Two stereo takes: "forward" sweeps right → left (next page, like turning a
  * real page), "back" sweeps left → right. Plays at the media volume, so silent/vibrate mode is respected.
  */
-class PageTurnSounds(context: Context) {
+class PageTurnSounds(private val context: Context) {
     private val pool = SoundPool.Builder()
         .setMaxStreams(2)
         .setAudioAttributes(
@@ -62,6 +70,10 @@ class PageTurnSounds(context: Context) {
     private val back = pool.load(context, R.raw.page_turn_back, 1)
 
     fun play(isForward: Boolean) {
+        // Never make noise when the phone is on silent / vibrate, or when the reader muted page sounds.
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        if (audio != null && audio.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL) return
+        if (!ReaderFeelPrefs(context).pageTurnSound) return
         pool.play(if (isForward) forward else back, VOLUME, VOLUME, 1, 0, 1f)
     }
 

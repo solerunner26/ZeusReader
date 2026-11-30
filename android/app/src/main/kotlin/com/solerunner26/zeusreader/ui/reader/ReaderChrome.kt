@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,7 +132,18 @@ fun ReaderFrame(
                     }
                     if (progressFraction != null) ProgressBar(progressFraction, height = ZeusSizes.progressThin)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs), content = actions)
+                Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                    // One-tap mute for page sounds (quiet rooms, night reading).
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val feel = remember(ctx) { ReaderFeelPrefs(ctx) }
+                    var soundOn by remember { mutableStateOf(feel.pageTurnSound) }
+                    CircleIconButton(
+                        if (soundOn) androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeUp else androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeOff,
+                        if (soundOn) "Mute page sounds" else "Turn page sounds on",
+                        { soundOn = !soundOn; feel.pageTurnSound = soundOn }
+                    )
+                    actions()
+                }
             }
 
             // Paper

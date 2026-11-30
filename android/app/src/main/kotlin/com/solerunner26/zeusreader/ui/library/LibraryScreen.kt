@@ -1,6 +1,7 @@
 package com.solerunner26.zeusreader.ui.library
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.ViewModule
@@ -181,7 +182,8 @@ fun LibraryScreen(
         onFilterSelected = viewModel::onFilterSelected,
         onRackSelected = viewModel::onRackCategorySelected,
         onOpenBook = onOpenBook,
-        modifier = modifier
+        modifier = modifier,
+        onEditDetails = viewModel::editDetails
     )
 
     if (showWatchedFoldersSheet) {
@@ -222,11 +224,13 @@ internal fun LibraryScreenContent(
     onFilterSelected: (LibraryFormatFilter) -> Unit,
     onRackSelected: (String) -> Unit = {},
     onOpenBook: (LibraryBookSummary) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onEditDetails: ((LibraryBookSummary, String, String, String) -> Unit)? = null
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
     val navClearance = rememberNavClearance()
+    var editing by remember { mutableStateOf<LibraryBookSummary?>(null) }
     var progressFilter by rememberSaveable { mutableStateOf(ProgressFilter.ALL) }
     var sort by rememberSaveable { mutableStateOf(LibrarySort.GENRE) }
     var genre by rememberSaveable { mutableStateOf("All") }
@@ -304,6 +308,7 @@ internal fun LibraryScreenContent(
                         onSearchQueryChange = onSearchQueryChange,
                         onFilterSelected = onFilterSelected,
                         onOpenBook = onOpenBook,
+                        onLongPressBook = if (onEditDetails != null) ({ editing = it }) else null,
                         bottomPadding = navClearance,
                         genres = genresOf(uiState.books),
                         genre = genre,
@@ -318,6 +323,10 @@ internal fun LibraryScreenContent(
             }
         }
         ZeusSnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(horizontal = ZeusSpacing.gutter).padding(bottom = navClearance))
+    }
+
+    editing?.let { book ->
+        EditBookDetailsSheet(book, { editing = null }) { t, a, g -> onEditDetails?.invoke(book, t, a, g) }
     }
 
     if (showFilters && populated != null) {
@@ -358,6 +367,25 @@ internal fun LibraryScreenContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditBookDetailsSheet(book: LibraryBookSummary, onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
+    var title by remember(book.editionId) { mutableStateOf(book.title) }
+    var authors by remember(book.editionId) { mutableStateOf(book.authors) }
+    var genre by remember(book.editionId) { mutableStateOf(book.category.ifBlank { "General" }) }
+    ZeusBottomSheet(onDismissRequest = onDismiss, title = "Edit details", subtitle = "Used on the shelf, quote cards and search") {
+        ZeusTextField(title, { title = it }, label = "Title", modifier = Modifier.fillMaxWidth())
+        ZeusTextField(authors, { authors = it }, label = "Author", modifier = Modifier.fillMaxWidth())
+        Eyebrow("Genre", accent = false)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+            (BookCoverAndMetadataExtractor.RACK_CATEGORIES.filter { it != "All" } + "General").distinct().forEach { g ->
+                ZeusChip(if (g == "General") "Other" else g, genre == g, { genre = g }, outline = genre != g)
+            }
+        }
+        PrimaryButton("Save", { onSave(title, authors, genre); onDismiss() }, enabled = title.isNotBlank(), modifier = Modifier.fillMaxWidth())
+    }
+}
+
 @Composable
 private fun FormatChips(selected: LibraryFormatFilter, onFilterSelected: (LibraryFormatFilter) -> Unit) {
     ZeusChip(stringResource(R.string.library_filter_all), selected == LibraryFormatFilter.ALL, { onFilterSelected(LibraryFormatFilter.ALL) }, outline = selected != LibraryFormatFilter.ALL)
@@ -386,6 +414,7 @@ private fun LibraryGrid(
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (LibraryFormatFilter) -> Unit,
     onOpenBook: (LibraryBookSummary) -> Unit,
+    onLongPressBook: ((LibraryBookSummary) -> Unit)? = null,
     bottomPadding: Dp,
     genres: List<Pair<String, Int>> = emptyList(),
     genre: String = "All",
@@ -444,7 +473,7 @@ private fun LibraryGrid(
         } else {
             val tile: @Composable (Int, LibraryBookSummary) -> Unit = { i, book ->
                 if (compact) {
-                    LibraryBookTile(book = book, onClick = { onOpenBook(book) }, modifier = Modifier.staggerIn(i))
+                    LibraryBookTile(book = book, onClick = { onOpenBook(book) }, onLongClick = onLongPressBook?.let { f -> { f(book) } }, modifier = Modifier.staggerIn(i))
                 } else {
                     LibraryBookCard(book = book, onClick = { onOpenBook(book) }, modifier = Modifier.staggerIn(i))
                 }
@@ -493,14 +522,15 @@ private fun LibraryBookCard(book: LibraryBookSummary, onClick: () -> Unit, modif
 
 /** Small tile: mostly cover, one-line title and a thin progress line — fits 3+ covers per row. */
 @Composable
-private fun LibraryBookTile(book: LibraryBookSummary, onClick: () -> Unit, modifier: Modifier = Modifier) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun LibraryBookTile(book: LibraryBookSummary, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
     Column(
         modifier
             .fillMaxWidth()
             .clip(ZeusShapes.tile)
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Open ${book.title}", onClick = onClick)
+            .combinedClickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Open ${book.title}", onLongClickLabel = "Edit details", onLongClick = onLongClick, onClick = onClick)
             .padding(ZeusSpacing.xxs),
         verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)
     ) {

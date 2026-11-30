@@ -31,3 +31,17 @@ object PdfMarkCodec {
         PdfMark(id, o.getInt("page"), o.getInt("from"), o.getInt("to"), runCatching { MarkColor.valueOf(o.optString("color")) }.getOrDefault(MarkColor.YELLOW))
     }.getOrNull()
 }
+
+/** Highlights in the text view (EPUB chapters / PDF book mode): chapter + paragraph + character range. */
+object TextMarkCodec {
+    private const val KIND = "zeus_text_mark_v1"
+
+    fun encode(chapter: Int, paragraph: Int, from: Int, to: Int, color: MarkColor): String =
+        JSONObject().put("kind", KIND).put("chapter", chapter).put("para", paragraph).put("from", minOf(from, to)).put("to", maxOf(from, to)).put("color", color.name).toString()
+
+    fun decode(id: String, raw: String?): TextMark? = runCatching {
+        val o = JSONObject(raw ?: return null)
+        if (o.optString("kind") != KIND) return null
+        TextMark(id, o.getInt("chapter"), o.getInt("para"), o.getInt("from"), o.getInt("to"), runCatching { MarkColor.valueOf(o.optString("color")) }.getOrDefault(MarkColor.YELLOW))
+    }.getOrNull()
+}

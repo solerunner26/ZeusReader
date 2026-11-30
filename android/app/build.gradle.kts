@@ -20,6 +20,18 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // One fixed signing key for every build (this machine, Antigravity's PC and the GitHub release workflow).
+    // Android refuses to update an app signed with a different key ("App not installed"), which is why
+    // in-app updates from GitHub releases failed. Private debug key only — not for Play Store.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("zeus-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
