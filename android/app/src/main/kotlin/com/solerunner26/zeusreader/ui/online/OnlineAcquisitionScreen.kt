@@ -169,6 +169,13 @@ fun OnlineAcquisitionScreen(
                         keyboardActions = KeyboardActions(onSearch = { search() }),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    var preferred by remember { mutableStateOf(history.preferredFormat) }
+                    Eyebrow("Format I want")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                        FormatChoice.entries.forEach { f ->
+                            ZeusChip(f.label, preferred == f, { preferred = f; history.preferredFormat = f; historyVersion++ }, outline = preferred != f)
+                        }
+                    }
                     PrimaryButton(
                         label = if (state.isSearching) "Searching…" else "Search online",
                         icon = Icons.Rounded.Search,
@@ -305,11 +312,35 @@ fun OnlineAcquisitionScreen(
                             }
                         }
                         PrimaryButton(
-                            label = if (busy) "Asking the server… ${state.activeElapsedSeconds}s" else "Download",
+                            label = if (busy) "Asking the server… ${state.activeElapsedSeconds}s" else {
+                                val want = remember(historyVersion) { history.preferredFormat }
+                                val pick = pickEdition(book.editions, want)
+                                when {
+                                    want == FormatChoice.MOBI && book.formats.contains("mobi") -> "Get MOBI link"
+                                    pick != null && pick.exact && want != FormatChoice.ANY -> "Download ${want.label}"
+                                    pick != null -> "Download (${want.label} not found)"
+                                    else -> "Download"
+                                }
+                            },
                             icon = Icons.Rounded.Download,
                             leadingIcon = true,
-                            onClick = { formatFor = book },
-                            enabled = state.queuingKey == null && state.activeProgressPercent == null && book.editions.any { isReadableFormat(it.format) },
+                            onClick = {
+                                // Your format when the book has it — no extra question; otherwise show the choices.
+                                val want = history.preferredFormat
+                                val pick = pickEdition(book.editions, want)
+                                when {
+                                    pick != null && pick.exact && isReadableFormat(pick.edition.format) -> {
+                                        autoDownloadKeys.add(pick.edition.idempotency_key)
+                                        viewModel.queueDownload(pick.edition)
+                                    }
+                                    want == FormatChoice.MOBI && book.editions.any { it.format.equals("mobi", true) } -> {
+                                        val mobi = book.editions.first { it.format.equals("mobi", true) }
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, mobi.download_url.toUri()))
+                                    }
+                                    else -> formatFor = book
+                                }
+                            },
+                            enabled = state.queuingKey == null && state.activeProgressPercent == null,
                             height = ZeusSpacing.secondaryButtonHeight,
                             shine = false,
                             modifier = Modifier.fillMaxWidth()
@@ -350,6 +381,13 @@ fun OnlineAcquisitionScreen(
                     icon = if (choice == option) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                     onClick = { choice = option }
                 )
+            }
+            val unreadable = book.editions.filterNot { isReadableFormat(it.format) }
+            if (unreadable.isNotEmpty()) {
+                SecondaryButton("Open ${unreadable.first().format.uppercase()} link in browser", {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, unreadable.first().download_url.toUri()))
+                    formatFor = null
+                }, icon = Icons.Rounded.OpenInBrowser, modifier = Modifier.fillMaxWidth())
             }
             PrimaryButton(
                 label = pick?.let { "Download ${it.edition.format.uppercase()}" } ?: "Nothing ZeusReader can open",

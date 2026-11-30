@@ -247,9 +247,7 @@ internal fun HomeContent(
         if (shelf.isNotEmpty()) {
             item(key = "shelf_head") { SectionHeader("On your shelf", actionLabel = "See all", onAction = onOpenLibrary) }
             item(key = "shelf") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
-                    items(shelf, key = { it.editionId }) { book -> ShelfBook(book) { onOpenBook(book) } }
-                }
+                ShelfCarousel(shelf, onOpenBook)
             }
         }
 
@@ -368,4 +366,44 @@ private fun ShelfBook(book: LibraryBookSummary, onClick: () -> Unit) {
 @Composable
 fun BookCoverThumbnail(title: String, format: String, coverPath: String?, modifier: Modifier = Modifier) {
     BookCover(title = title, format = format, coverPath = coverPath, modifier = modifier)
+}
+
+/** "On your shelf" as a carousel: a big focused cover with smaller ones peeking on both sides. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ShelfCarousel(shelf: List<LibraryBookSummary>, onOpenBook: (LibraryBookSummary) -> Unit) {
+    val state = androidx.compose.material3.carousel.rememberCarouselState { shelf.size }
+    androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel(
+        state = state,
+        preferredItemWidth = ZeusSizes.shelfCarouselItem,
+        itemSpacing = ZeusSpacing.sm,
+        modifier = Modifier.fillMaxWidth().height(ZeusSizes.shelfCarouselHeight).testTag("shelf_carousel")
+    ) { i ->
+        val book = shelf[i]
+        val c = ZeusTheme.colors
+        Box(
+            Modifier
+                .fillMaxSize()
+                .maskClip(ZeusShapes.card)
+                .clickable(role = Role.Button, onClickLabel = "Open ${book.title}") { onOpenBook(book) }
+        ) {
+            com.solerunner26.zeusreader.ui.components.BookCover(
+                title = book.title, authors = book.authors, format = book.primaryFormat, coverPath = book.coverPath,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(androidx.compose.ui.graphics.Color.Transparent, androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.78f))))
+                    .padding(ZeusSpacing.md)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
+                    Text(book.title, style = ZeusTheme.type.label, color = androidx.compose.ui.graphics.Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(book.progressLabel(), style = ZeusTheme.type.caption, color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f), maxLines = 1)
+                    book.knownProgress()?.let { ProgressBar(it, height = ZeusSizes.progressThin, onAccent = true) }
+                }
+            }
+        }
+    }
 }

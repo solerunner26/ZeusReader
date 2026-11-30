@@ -78,7 +78,17 @@ fun quoteShareText(quotes: List<QuoteShare>, collectionName: String? = null): St
  * Renders each quote as a 4:5 card (book title blurred behind, author and title in the footer) and opens
  * the Android share sheet: one image + caption for a single quote, all images for a collection.
  */
-suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Float, collectionName: String? = null) {
+/** The card design the reader picked last (used for one-tap sharing too). */
+object QuoteStylePrefs {
+    fun get(context: Context): ArtStyle = runCatching {
+        ArtStyle.valueOf(context.getSharedPreferences("zeus_quote_style", Context.MODE_PRIVATE).getString("style", ArtStyle.MIDNIGHT_GOLD.name)!!)
+    }.getOrDefault(ArtStyle.MIDNIGHT_GOLD)
+
+    fun set(context: Context, style: ArtStyle) =
+        context.getSharedPreferences("zeus_quote_style", Context.MODE_PRIVATE).edit().putString("style", style.name).apply()
+}
+
+suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Float, collectionName: String? = null, style: ArtStyle = QuoteStylePrefs.get(context)) {
     if (quotes.isEmpty()) return
     val uris: List<Uri> = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
@@ -87,7 +97,7 @@ suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Flo
             val cover = q.coverPath?.takeIf { File(it).exists() }?.let {
                 runCatching { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 2 }) }.getOrNull()
             }
-            val card = renderShareCardBitmap(context, q.text, q.bookTitle, q.author, q.language, hue, CardStyle.TITLE_BLUR, CardSize.PORTRAIT_4_5, cover).bitmap
+            val card = renderArtCard(context, q, style, CardSize.PORTRAIT_4_5, cover)
             val file = File(dir, "zeus_quote_${System.currentTimeMillis()}_$i.jpg")
             FileOutputStream(file).use { card.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             card.recycle()

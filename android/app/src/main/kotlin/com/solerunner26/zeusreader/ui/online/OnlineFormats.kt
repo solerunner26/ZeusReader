@@ -11,6 +11,7 @@ import java.util.Locale
 enum class FormatChoice(val label: String, val ext: String?) {
     EPUB("EPUB", "epub"),
     PDF("PDF", "pdf"),
+    MOBI("MOBI", "mobi"),
     ANY("Best available", null)
 }
 

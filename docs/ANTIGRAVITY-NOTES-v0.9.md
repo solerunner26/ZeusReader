@@ -59,3 +59,20 @@ Existing functions are unchanged.
 - `loadPage()` no longer renders a bitmap when not in reflow mode, because the viewer draws pages itself.
 - `goToPage()` emits on `pageJumps`.
 - `viewerPageChanged()` records the page without re-rendering.
+
+---
+
+# v0.11.0 — notes for Antigravity
+
+- **Relay (needs your deploy):** `relay/src/index.ts` gets a new `POST /v1/ai/translate` endpoint.
+  - Request: `{sentences[], target: hi|gu, book_title, context_before}`.
+  - It uses `runWorkersAi` (Gemini when `GEMINI_API_KEY` is set, otherwise Workers AI) and returns an aligned `translations[]`, cached in KV for 60 days.
+  - The app's `RelayTranslationDelegate` calls it in batches of 8 sentences. Until it is deployed the app gets 404, pauses AI for 30 minutes and falls back to ML Kit.
+  - Nothing else in the relay changed. It is **not deployed**.
+- **Signing:** `android/app/zeus-debug.keystore` is now committed and used by every build, including CI.
+  - Mismatched keys were why in-app updates failed with "App not installed".
+  - Build release APKs with this key from now on.
+- **No `data/` changes:** corrected book titles/authors are stored in the UI layer (`ui/library/BookMetadata.kt`, prefs `zeus_book_details`). They come from embedded EPUB OPF / PDF info metadata, a cleaned file name, or the reader's "Edit details".
+- **New package `text/IndicText.kt`** cleans Hindi/Gujarati PDF text: it drops U+FFFD/PUA glyphs, reorders pre-base i-matra and drops orphan marks. It is applied in `PdfPageText.textBetween`, `sentenceAround` and the reflow/translation text.
+- **EPUB:** opens in the Zeus text viewer by default. Readium is kept and is used for "Publisher's original layout" in Appearance.
+- **Volume keys** default to off, with a one-time reset. The reader top bar has a mute button, and page sounds respect silent mode.

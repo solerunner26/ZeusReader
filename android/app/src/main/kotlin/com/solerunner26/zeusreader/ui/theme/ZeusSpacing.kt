@@ -98,6 +98,8 @@ object ZeusSizes {
     val selectionHandle = 22.dp
     val selectionBarHeight = 52.dp
     val toolbarDot = 36.dp
+    val shelfCarouselHeight = 260.dp
+    val shelfCarouselItem = 176.dp
     val quoteRingHeight = 380.dp
     val quoteRingCardWidth = 232.dp
     val quoteRingCardHeight = 300.dp

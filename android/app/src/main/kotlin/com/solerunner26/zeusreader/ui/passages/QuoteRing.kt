@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Palette
@@ -214,8 +216,30 @@ fun QuoteFocusOverlay(item: RingQuote?, onDismiss: () -> Unit, onShare: (RingQuo
             contentAlignment = Alignment.Center
         ) {
             Column(Modifier.padding(ZeusSpacing.gutter), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
-                Box(Modifier.fillMaxWidth().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}) {
-                    QuoteCardPreview(q.quote, maxLines = 14)
+                val context = androidx.compose.ui.platform.LocalContext.current
+                var style by remember { mutableStateOf(QuoteStylePrefs.get(context)) }
+                val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, q.id, style) {
+                    value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        val cover = q.quote.coverPath?.let { p -> runCatching { android.graphics.BitmapFactory.decodeFile(p, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }) }.getOrNull() }
+                        renderArtCard(context, q.quote, style, CardSize.PORTRAIT_4_5, cover)
+                    }
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.86f)
+                        .aspectRatio(CardSize.PORTRAIT_4_5.widthPx.toFloat() / CardSize.PORTRAIT_4_5.heightPx)
+                        .clip(ZeusShapes.card)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    preview?.let { androidx.compose.foundation.Image(it.asImageBitmap(), contentDescription = "Quote card", modifier = Modifier.fillMaxSize()) }
+                        ?: QuoteCardPreview(q.quote, maxLines = 14)
+                }
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                    items(ArtStyle.entries.size) { i ->
+                        val s = ArtStyle.entries[i]
+                        com.solerunner26.zeusreader.ui.components.ZeusChip(s.label, s == style, { style = s; QuoteStylePrefs.set(context, s) })
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     CircleIconButton(Icons.Rounded.Close, "Put it back", onDismiss)
