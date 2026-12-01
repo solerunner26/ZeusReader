@@ -39,6 +39,8 @@ import com.solerunner26.zeusreader.sync.TransferJobDto
 import com.solerunner26.zeusreader.ui.components.TextAction
 import com.solerunner26.zeusreader.ui.components.ZeusChip
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -249,7 +251,7 @@ fun OnlineAcquisitionScreen(
 
             state.statusMessage?.takeIf { searchedThisVisit || state.activeActionLabel != null || state.isConnected == false }?.let { msg ->
                 item(key = "status") {
-                    Text(msg, style = type.caption, color = colors.muted)
+                    Text(msg, style = type.caption, color = colors.muted, modifier = androidx.compose.ui.Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
                 }
             }
 

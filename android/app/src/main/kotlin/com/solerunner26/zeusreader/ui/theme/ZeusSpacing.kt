@@ -81,6 +81,10 @@ object ZeusSizes {
     val sheetMaxList = 420.dp
     val contentMaxWidth = 600.dp
     val readerMaxWidth = 720.dp
+    /** Comfortable reading measure (~65–75 characters at body size; guidance: cap lines near 80 chars). */
+    val readingMeasure = 640.dp
+    /** Finger-sized hit area for small drag handles (visual stays smaller). */
+    val handleTouch = 44.dp
     val emptyIcon = 72.dp
     val waveformHeight = 64.dp
     val waveformBar = 4.dp

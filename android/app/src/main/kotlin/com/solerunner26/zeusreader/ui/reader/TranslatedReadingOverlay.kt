@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.solerunner26.zeusreader.data.local.BookGlossaryEntity
@@ -154,7 +155,7 @@ fun TranslatedReadingOverlay(
             modifier = Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(sectionLabel, style = type.caption, color = ink.copy(alpha = 0.7f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(sectionLabel, style = type.caption, color = ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             PaperPill(if (showEnglish) "English shown" else "Show English", showEnglish, ink, paper, {
                 onSelectDisplayMode(if (showEnglish) TranslatedDisplayMode.TRANSLATION_ONLY else TranslatedDisplayMode.INTERLINEAR)
             }, Modifier.testTag("toggle_english_button"))
@@ -187,7 +188,7 @@ fun TranslatedReadingOverlay(
                 if (isTranslating) {
                     Column(Modifier.padding(horizontal = ZeusSpacing.lg, vertical = ZeusSpacing.xs), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
                         ZeusLinearProgress(progress = if (total > 0) pairs.size.toFloat() / total else null)
-                        Text("Translating into $langName… ${pairs.size} of $total sentences", style = type.tiny, color = ink.copy(alpha = 0.7f))
+                        Text("Translating into $langName… ${pairs.size} of $total sentences", modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }, style = type.tiny, color = ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY))
                     }
                 }
                 if (!isTranslating && failed > 0) {
@@ -221,7 +222,7 @@ fun TranslatedReadingOverlay(
                                 } else {
                                     Text(pair.translatedText, style = indicStyle)
                                     if (showEnglish || revealed) {
-                                        Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp * 0.85f, lineHeight = baseSp * settings.lineHeightMultiplier * 0.9f, color = ink.copy(alpha = 0.66f))
+                                        Text(pair.sourceEnglish, fontFamily = readingFamily, fontSize = baseSp * 0.85f, lineHeight = baseSp * settings.lineHeightMultiplier * 0.9f, color = ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY))
                                     }
                                 }
                             }
@@ -237,7 +238,7 @@ fun TranslatedReadingOverlay(
                             }
                         }
                     }
-                    item { Text("Tip: tap a sentence to see the English and listen to it.", style = type.tiny, color = ink.copy(alpha = 0.6f)) }
+                    item { Text("Tip: tap a sentence to see the English and listen to it.", style = type.tiny, color = ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY)) }
                 }
             }
         }
@@ -316,7 +317,7 @@ private fun StatusCard(title: String, body: String, ink: Color, loading: Boolean
     Box(Modifier.fillMaxSize().padding(ZeusSpacing.xl), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
             Icon(Icons.Rounded.Translate, null, tint = ZeusTheme.colors.accent, modifier = Modifier.size(ZeusSizes.iconXl))
-            Text(title, style = ZeusTheme.type.headline, color = ink, textAlign = TextAlign.Center)
+            Text(title, style = ZeusTheme.type.headline, color = ink, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
             Text(body, style = ZeusTheme.type.body, color = ink.copy(alpha = 0.75f), textAlign = TextAlign.Center)
             if (loading) ZeusLinearProgress()
             if (actionLabel != null && onAction != null) PrimaryButton(actionLabel, onAction, icon = Icons.Rounded.Refresh, leadingIcon = true)

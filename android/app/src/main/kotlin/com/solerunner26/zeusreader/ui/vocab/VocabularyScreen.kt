@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -137,7 +138,7 @@ internal fun PrepareOfflineContent(
         PackCard("English → ગુજરાતી", "About 30 MB · one time", packStatus.gujaratiPackDownloaded, downloadingLang == StudyTargetLanguage.GUJARATI, elapsedSeconds, { onDownloadPack(StudyTargetLanguage.GUJARATI) }) { onTestPack(StudyTargetLanguage.GUJARATI) }
         if (!statusMessage.isNullOrBlank()) {
             Text(statusMessage, style = type.label, color = if (statusMessage.startsWith("✗")) c.rose else c.ink,
-                modifier = Modifier.fillMaxWidth().clip(com.solerunner26.zeusreader.ui.theme.ZeusShapes.tile).background(c.tint).padding(ZeusSpacing.md))
+                modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.fillMaxWidth().clip(com.solerunner26.zeusreader.ui.theme.ZeusShapes.tile).background(c.tint).padding(ZeusSpacing.md))
         }
     }
 }

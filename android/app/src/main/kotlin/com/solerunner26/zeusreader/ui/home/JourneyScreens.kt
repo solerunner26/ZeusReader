@@ -54,6 +54,9 @@ import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,8 +129,10 @@ fun OnboardingScreen(onFinish: () -> Unit, modifier: Modifier = Modifier) {
     val type = ZeusTheme.type
     var page by remember { mutableIntStateOf(0) }
     val reduce = ZeusTheme.reduceMotion
-    LaunchedEffect(page, reduce) {
-        if (!reduce && page < slides.lastIndex) {
+    // Auto-advance pauses for good as soon as the reader touches the screen (motion guidance: give control).
+    var userTookOver by remember { mutableStateOf(false) }
+    LaunchedEffect(page, reduce, userTookOver) {
+        if (!reduce && !userTookOver && page < slides.lastIndex) {
             kotlinx.coroutines.delay(ZeusMotion.CAROUSEL_MS.toLong() + 1200L)
             page = (page + 1).coerceAtMost(slides.lastIndex)
         }
@@ -135,6 +140,12 @@ fun OnboardingScreen(onFinish: () -> Unit, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    userTookOver = true
+                }
+            }
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = ZeusSpacing.gutter, vertical = ZeusSpacing.md)

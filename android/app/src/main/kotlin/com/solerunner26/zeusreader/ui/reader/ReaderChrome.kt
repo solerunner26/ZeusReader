@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import com.solerunner26.zeusreader.ui.components.CappedFontScale
 import com.solerunner26.zeusreader.ui.components.CircleIconButton
@@ -140,7 +142,8 @@ fun ReaderFrame(
                     CircleIconButton(
                         if (soundOn) androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeUp else androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeOff,
                         if (soundOn) "Mute page sounds" else "Turn page sounds on",
-                        { soundOn = !soundOn; feel.pageTurnSound = soundOn }
+                        { soundOn = !soundOn; feel.pageTurnSound = soundOn },
+                        modifier = Modifier.semantics { stateDescription = if (soundOn) "Page sounds on" else "Page sounds off" }
                     )
                     actions()
                 }
@@ -218,6 +221,7 @@ private fun ToolButton(tool: ReaderTool, modifier: Modifier = Modifier) {
             .pressScale(source)
             .clip(ZeusShapes.tile)
             .clickable(source, indication = androidx.compose.material3.ripple(), enabled = tool.enabled, role = Role.Button, onClick = tool.onClick)
+            .semantics { if (tool.active) { selected = true; stateDescription = "On" } }
             .padding(vertical = ZeusSpacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs, Alignment.CenterVertically)

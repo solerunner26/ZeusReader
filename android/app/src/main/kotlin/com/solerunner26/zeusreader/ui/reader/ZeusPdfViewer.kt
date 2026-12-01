@@ -245,6 +245,7 @@ fun ZeusPdfViewer(
             latestOnPageChanged(latestPage, zoom)
         }
 
+        androidx.activity.compose.BackHandler(enabled = selection != null) { selection = null }
         val horizontalScroll = rememberScrollableState { delta ->
             val old = panX
             panX = (panX - delta).coerceIn(0f, maxPan(zoom))
@@ -583,13 +584,13 @@ private fun quantize(r: Rect) = listOf(r.left, r.top, r.right, r.bottom).map { (
 @Composable
 private fun SelectionHandle(at: Offset, onMove: (Offset) -> Unit) {
     val density = LocalDensity.current
-    val sizePx = with(density) { ZeusSizes.selectionHandle.toPx() }
+    val sizePx = with(density) { ZeusSizes.handleTouch.toPx() }
     var dragPos by remember { mutableStateOf<Offset?>(null) }
     val latestAt by rememberUpdatedState(at)
     Box(
         Modifier
             .offset { IntOffset((at.x - sizePx / 2f).roundToInt(), at.y.roundToInt()) }
-            .size(ZeusSizes.selectionHandle)
+            .size(ZeusSizes.handleTouch)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { dragPos = latestAt },
@@ -605,9 +606,9 @@ private fun SelectionHandle(at: Offset, onMove: (Offset) -> Unit) {
             .semantics { contentDescription = "Selection handle" }
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            drawCircle(ZeusPalette.selection, radius = size.minDimension / 2.6f, center = Offset(size.width / 2f, size.height * 0.58f))
+            drawCircle(ZeusPalette.selection, radius = ZeusSizes.selectionHandle.toPx() / 2.6f, center = Offset(size.width / 2f, ZeusSizes.selectionHandle.toPx() * 0.58f))
             val stem = ZeusSpacing.hairline.toPx() * 2f
-            drawRect(ZeusPalette.selection, Offset(size.width / 2f - stem / 2f, 0f), Size(stem, size.height * 0.4f))
+            drawRect(ZeusPalette.selection, Offset(size.width / 2f - stem / 2f, 0f), Size(stem, ZeusSizes.selectionHandle.toPx() * 0.4f))
         }
     }
 }

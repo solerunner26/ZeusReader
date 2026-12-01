@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -136,6 +137,7 @@ fun ZeusTextViewer(
     var pinch by remember { mutableFloatStateOf(1f) }
     val style = look.style.copy(fontSize = look.style.fontSize * fontScale, lineHeight = look.style.lineHeight * fontScale)
     val latestOnPosition by rememberUpdatedState(onPosition)
+    androidx.activity.compose.BackHandler(enabled = selection != null) { selection = null }
 
     BoxWithConstraints(
         modifier
@@ -165,7 +167,9 @@ fun ZeusTextViewer(
     ) {
         val viewW = constraints.maxWidth.toFloat()
         val viewH = constraints.maxHeight.toFloat()
-        val textWidthPx = (viewW - 2 * look.marginPx).roundToInt().coerceAtLeast(100)
+        // Cap the line length (~65–75 characters) so long lines on tablets / landscape stay easy to track.
+        val measurePx = with(density) { ZeusSizes.readingMeasure.toPx() }
+        val textWidthPx = minOf(viewW - 2 * look.marginPx, measurePx).roundToInt().coerceAtLeast(100)
         val paragraphGapPx = with(density) { ZeusSpacing.md.toPx() }
 
         val paraContent: @Composable (TextChapter, Int, Modifier, Int, Int) -> Unit = { ch, p, mod, lineFrom, lineTo ->
@@ -267,7 +271,9 @@ private fun ScrollLayout(
         verticalArrangement = Arrangement.spacedBy(with(density) { gapPx.toDp() })
     ) {
         items(items, key = { "${it.first}_${it.second}" }) { (c, p) ->
-            para(chapters[c]!!, p, Modifier.fillMaxWidth(), 0, Int.MAX_VALUE)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                para(chapters[c]!!, p, Modifier.widthIn(max = ZeusSizes.readingMeasure).fillMaxWidth(), 0, Int.MAX_VALUE)
+            }
         }
     }
 }
@@ -346,13 +352,16 @@ private fun PagesLayout(
     ) {
         val slices = pages.getOrNull(page.coerceAtLeast(0))
         if (current != null && slices != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(with(density) { gapPx.toDp() })) {
+            Column(
+                Modifier.align(Alignment.TopCenter).widthIn(max = ZeusSizes.readingMeasure).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(with(density) { gapPx.toDp() })
+            ) {
                 slices.forEach { s -> para(current, s.paragraph, Modifier.fillMaxWidth(), s.lineFrom, s.lineTo) }
             }
             Text(
                 "${page + 1} / ${pages.size}",
                 style = ZeusTheme.type.tiny,
-                color = look.ink.copy(alpha = 0.5f),
+                color = look.ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY),
                 modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, verticalPad.roundToInt() / 2) }
             )
         }
@@ -525,13 +534,13 @@ private fun ParagraphView(
 @Composable
 private fun TextHandle(at: Offset, onMove: (Offset) -> Unit) {
     val density = LocalDensity.current
-    val sizePx = with(density) { ZeusSizes.selectionHandle.toPx() }
+    val sizePx = with(density) { ZeusSizes.handleTouch.toPx() }
     var dragPos by remember { mutableStateOf<Offset?>(null) }
     val latestAt by rememberUpdatedState(at)
     Box(
         Modifier
             .offset { IntOffset((at.x - sizePx / 2f).roundToInt(), at.y.roundToInt()) }
-            .size(ZeusSizes.selectionHandle)
+            .size(ZeusSizes.handleTouch)
             .pointerInput(Unit) {
                 detectDragGestures(onDragStart = { dragPos = latestAt }, onDragEnd = { dragPos = null }) { change, amount ->
                     change.consume()
@@ -543,7 +552,7 @@ private fun TextHandle(at: Offset, onMove: (Offset) -> Unit) {
             .semantics { contentDescription = "Selection handle" }
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            drawCircle(ZeusPalette.selection, radius = size.minDimension / 2.6f, center = Offset(size.width / 2f, size.height * 0.58f))
+            drawCircle(ZeusPalette.selection, radius = ZeusSizes.selectionHandle.toPx() / 2.6f, center = Offset(size.width / 2f, ZeusSizes.selectionHandle.toPx() * 0.58f))
         }
     }
 }

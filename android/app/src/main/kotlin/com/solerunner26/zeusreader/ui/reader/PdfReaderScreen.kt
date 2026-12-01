@@ -376,7 +376,7 @@ fun PdfReaderScreen(
                                 )
                             }
                         } else {
-                            Text("Tap any word for its meaning, or save / highlight a sentence.", style = ZeusTheme.type.tiny, color = ink.copy(alpha = 0.7f))
+                            Text("Tap any word for its meaning, or save / highlight a sentence.", style = ZeusTheme.type.tiny, color = ink.copy(alpha = com.solerunner26.zeusreader.ui.theme.ReaderInk.SECONDARY))
                             sentences.take(60).forEach { sentence ->
                                 val words = remember(sentence) { sentence.split(Regex("\\s+")).filter { it.isNotBlank() } }
                                 val picked = selectedTextBuffer == sentence

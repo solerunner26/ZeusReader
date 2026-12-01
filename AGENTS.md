@@ -3,6 +3,9 @@
 - All UI work must load the zeus-sunset-design skill first (.agents/skills/zeus-sunset-design) and follow design/sunset/DESIGN.md + design/sunset/zeusreader-sunset-mockup.html (owner-approved, Nov 2026). It overrides generic design skills.
 - Stormlight v4 (.agents/skills/stormlight-design, design/screens) is SUPERSEDED — do not use it for new work.
 
+## Design checks
+- `.claude/skills/modern-web-guidance` (GoogleChrome) is installed. The app is native Compose, so apply its platform-independent rules (accessibility, text scale, contrast, motion, dismiss). Last audit: `docs/DESIGN-AUDIT-modern-web-guidance-v0.11.1.md`.
+
 ## Token-efficient working (adapted from drona23/claude-token-efficient)
 - Read a file before editing it; don't re-read files you already have unless they changed.
 - Thorough reasoning, concise output: no preambles, no recap of what you just did, no closing fluff.

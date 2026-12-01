@@ -27,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -38,7 +40,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.solerunner26.zeusreader.dictionary.DictionaryLookupResult
 import com.solerunner26.zeusreader.ml.StudyTargetLanguage
-import com.solerunner26.zeusreader.ui.components.CappedFontScale
 import com.solerunner26.zeusreader.ui.components.ZeusChip
 import com.solerunner26.zeusreader.ui.components.ZeusDivider
 import com.solerunner26.zeusreader.ui.components.ZeusLinearProgress
@@ -97,7 +98,7 @@ fun WordBubble(
     }
     Popup(popupPositionProvider = provider, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true, dismissOnClickOutside = true, dismissOnBackPress = true)) {
         val appear by animateFloatAsState(1f, label = "bubble")
-        CappedFontScale(1.6f) {
+        run {
             BubbleCard(tap, meaning, language, onSelectLanguage, onTranslateSentence, onSave, onMore, onSaveQuote, Modifier.graphicsLayer { alpha = appear })
         }
     }
@@ -121,7 +122,8 @@ internal fun BubbleCard(
     Column(
         modifier
             .width(ZeusSizes.wordBubbleWidth)
-            .heightIn(max = ZeusSizes.wordBubbleMaxHeight)
+            // Grows with the system text size (no fixed cap that clips scaled text); scrolls beyond that.
+            .heightIn(max = ZeusSizes.wordBubbleMaxHeight * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.8f))
             .zeusCard(ZeusShapes.card, elevation = ZeusSizes.shadowLift)
             .neonBorder(true, ZeusShapes.card)
             .testTag("word_bubble")
@@ -138,7 +140,8 @@ internal fun BubbleCard(
                 ZeusLinearProgress()
             } else {
                 Text(
-                    sense?.definition ?: "No offline meaning for this word yet.",
+                    modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
+                    text = sense?.definition ?: "No offline meaning for this word yet.",
                     style = type.body, color = if (sense != null) c.ink else c.muted, maxLines = 4, overflow = TextOverflow.Ellipsis
                 )
                 meaning.gloss?.takeIf { it.isNotBlank() }?.let { gloss ->

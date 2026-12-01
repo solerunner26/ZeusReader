@@ -204,6 +204,8 @@ fun QuoteFocusOverlay(item: RingQuote?, onDismiss: () -> Unit, onShare: (RingQuo
         enter = fadeIn() + scaleIn(initialScale = 0.7f),
         exit = fadeOut() + scaleOut(targetScale = 0.8f)
     ) {
+        // Back gesture / button puts the card back, like any dialog (platform dismiss).
+        androidx.activity.compose.BackHandler(enabled = item != null, onBack = onDismiss)
         var shown by remember { mutableStateOf(item) }
         if (item != null) shown = item
         val q = shown ?: return@AnimatedVisibility
