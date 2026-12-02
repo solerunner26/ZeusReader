@@ -54,5 +54,6 @@ class OllamaClient:
                         return tags, self.settings.ollama_instruct_model
             except Exception:
                 pass
-        words = [w.strip(".,;:!?\"'()").lower() for w in passage_text.split() if len(w) > 5]
-        return list(dict.fromkeys(words))[:4], f"{self.settings.ollama_instruct_model} (fallback)"
+        # No model output (or output that is not a JSON tag array): return no
+        # tags rather than inventing them from random long words.
+        return [], self.settings.ollama_instruct_model

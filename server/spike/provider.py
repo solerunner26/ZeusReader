@@ -225,19 +225,24 @@ class MemoryOfTheWorldConnector:
                 )
         return candidates
 
-    def search_raw(self, query: str) -> dict:
-        client, should_close = self._get_client()
-        try:
+    def search_raw(self, query: str, client: httpx.Client | None = None) -> dict:
+        if client is not None:
             encoded = quote(query.strip(), safe="")
             response = client.get(f"{self.base_url}/search/titles/{encoded}")
             response.raise_for_status()
             return response.json()
+        owned, should_close = self._get_client()
+        try:
+            encoded = quote(query.strip(), safe="")
+            response = owned.get(f"{self.base_url}/search/titles/{encoded}")
+            response.raise_for_status()
+            return response.json()
         finally:
             if should_close:
-                client.close()
+                owned.close()
 
-    def search(self, query: str) -> list[EditionCandidate]:
-        return self.parse_search_payload(self.search_raw(query), base_url=self.base_url)
+    def search(self, query: str, client: httpx.Client | None = None) -> list[EditionCandidate]:
+        return self.parse_search_payload(self.search_raw(query, client=client), base_url=self.base_url)
 
     def download(self, candidate: EditionCandidate, dest_dir: Path) -> DownloadVerification:
         dest_dir.mkdir(parents=True, exist_ok=True)

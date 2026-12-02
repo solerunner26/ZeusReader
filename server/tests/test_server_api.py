@@ -112,11 +112,17 @@ def test_transfer_idempotency_domain_guard_and_verified_download(tmp_path: Path)
     }
     r1 = client.post("/v1/transfers", headers=headers, json=payload)
     r2 = client.post("/v1/transfers", headers=headers, json=payload)
-    assert r1.status_code == 200
-    assert r2.status_code == 200
+    # Transfers are accepted asynchronously (202); poll until the job finishes.
+    assert r1.status_code == 202
+    assert r2.status_code in (200, 202)
     assert r1.json()["job_id"] == r2.json()["job_id"]
-    assert r1.json()["state"] == "ReadyOnServer"
-    assert r1.json()["file_sha256"] == expected_sha
+    job = r1.json()
+    for _ in range(100):
+        if job["state"] in ("ReadyOnServer", "Failed", "NeedsBrowser", "Cancelled"):
+            break
+        job = client.get(f"/v1/transfers/{job['job_id']}", headers=headers).json()
+    assert job["state"] == "ReadyOnServer"
+    assert job["file_sha256"] == expected_sha
 
     dl = client.get(f"/v1/transfers/{r1.json()['job_id']}/file", headers=headers)
     assert dl.status_code == 200

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
+import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -23,15 +26,24 @@ from spike.provider import MemoryOfTheWorldConnector, validate_magic_bytes_and_c
 from spike.slum_status import fetch_slum_status
 
 
+#: Hard cap for a single downloaded book / backup payload (bytes).
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+MAX_BACKUP_BYTES = 100 * 1024 * 1024
+MAX_REDIRECTS = 5
+ALLOWED_TRANSFER_FORMATS = {
+    "EPUB", "PDF", "MOBI", "AZW", "AZW3", "KF8", "TXT", "HTML", "HTM", "CBZ", "CBR", "DOC", "DOCX",
+}
+
+
 class TransferCreateRequest(BaseModel):
-    idempotency_key: str
-    source: str
-    title: str
-    authors: list[str] = Field(default_factory=list)
-    language: str = ""
-    year: str = ""
-    format: str
-    download_url: str
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    source: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=500)
+    authors: list[str] = Field(default_factory=list, max_length=50)
+    language: str = Field(default="", max_length=32)
+    year: str = Field(default="", max_length=16)
+    format: str = Field(min_length=1, max_length=16)
+    download_url: str = Field(min_length=1, max_length=4096)
 
 
 class TransferJobResponse(BaseModel):
@@ -65,7 +77,9 @@ class SyncRecordIn(BaseModel):
 
 class SyncRequest(BaseModel):
     since_ms: int = 0
-    records: list[SyncRecordIn] = Field(default_factory=list)
+    records: list[SyncRecordIn] = Field(default_factory=list, max_length=1000)
+    #: Page size for returned server records; response carries next_since_ms.
+    limit: int = Field(default=500, ge=1, le=1000)
 
 
 class BackupCreateRequest(BaseModel):
@@ -130,14 +144,21 @@ def create_app(
             updated_at_ms=row["updated_at_ms"],
         )
 
+    _health_cache: dict[str, Any] = {"at": 0.0, "used": 0}
+
     @app.get("/health")
     def health(_: str = Depends(require_token)) -> dict[str, Any]:
+        # Walking the whole data dir on every health check is needlessly expensive
+        # on large libraries; cache the size for a minute.
+        if time.time() - float(_health_cache["at"]) > 60:
+            _health_cache["used"] = _dir_size_bytes(cfg.data_dir)
+            _health_cache["at"] = time.time()
         return {
             "status": "ok",
             "api_version": cfg.api_version,
             "min_supported_client_api": cfg.min_supported_client_api,
             "ai_enabled": cfg.ai_enabled,
-            "storage_used_bytes": _dir_size_bytes(cfg.data_dir),
+            "storage_used_bytes": _health_cache["used"],
             "storage_quota_bytes": cfg.storage_quota_bytes,
         }
 
@@ -188,6 +209,10 @@ def create_app(
                     "format": r.format,
                     "byte_size": r.byte_size,
                     "download_url": r.download_url,
+                    # Stable key shared with the relay contract (docs/api-contract.md).
+                    "idempotency_key": "server:"
+                    + hashlib.sha256(r.download_url.encode("utf-8")).hexdigest()[:24]
+                    + f":{r.format.lower()}",
                 }
                 for r in results
             ],
@@ -196,7 +221,8 @@ def create_app(
     def _validate_provider_url(url: str) -> None:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme not in ("https", "http") or not host:
+        # HTTPS only, and no credentials embedded in the URL.
+        if parsed.scheme != "https" or not host or parsed.username or parsed.password:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid download URL")
         if not any(host == allowed or host.endswith(f".{allowed}") for allowed in cfg.allowed_provider_domains):
             raise HTTPException(
@@ -204,7 +230,24 @@ def create_app(
                 detail=f"Provider domain '{host}' is not in allowlist",
             )
 
+    def _job_state(job_id: str) -> str | None:
+        with db.connect() as conn:
+            row = conn.execute("SELECT state FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return None if row is None else str(row["state"])
+
+    def _set_job(job_id: str, **fields: Any) -> None:
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with db.connect() as conn:
+            conn.execute(
+                f"UPDATE transfer_jobs SET {cols}, updated_at_ms = ? WHERE job_id = ?",
+                (*fields.values(), _now_ms(), job_id),
+            )
+
     def _execute_transfer(job_id: str) -> None:
+        """Stream a provider file to disk (never fully in RAM), re-validating the
+        allowlist on every redirect hop and honouring cancellation between chunks."""
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
             if row is None or row["state"] == "Cancelled":
@@ -212,82 +255,98 @@ def create_app(
             download_url = row["download_url"]
             expected_format = row["format"]
 
-        now = _now_ms()
-        with db.connect() as conn:
-            conn.execute(
-                "UPDATE transfer_jobs SET state = 'Downloading', progress_percent = 25, updated_at_ms = ? WHERE job_id = ?",
-                (now, job_id),
-            )
-
+        _set_job(job_id, state="Downloading", progress_percent=5)
         temp_path = cfg.books_dir / f"{job_id}.part"
         try:
-            if http_client_factory is not None:
-                with http_client_factory() as client:
-                    resp = client.get(download_url, follow_redirects=True)
-            else:
-                with httpx.Client(timeout=60.0) as client:
-                    resp = client.get(download_url, follow_redirects=True)
+            client_cm = http_client_factory() if http_client_factory is not None else httpx.Client(timeout=120.0)
+            with client_cm as client:
+                url = download_url
+                resp = None
+                for _hop in range(MAX_REDIRECTS + 1):
+                    _validate_provider_url(url)
+                    resp = client.send(client.build_request("GET", url), stream=True, follow_redirects=False)
+                    if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                        url = str(resp.url.join(resp.headers["location"]))
+                        resp.close()
+                        continue
+                    break
+                if resp is None:
+                    raise RuntimeError("Provider did not respond")
+                try:
+                    content_type = resp.headers.get("content-type", "").lower()
+                    if resp.status_code in (403, 429) or "text/html" in content_type:
+                        _set_job(
+                            job_id,
+                            state="NeedsBrowser",
+                            browser_url=download_url,
+                            error_message="Provider requires browser verification",
+                        )
+                        return
+                    resp.raise_for_status()
+                    declared = resp.headers.get("content-length")
+                    if declared and int(declared) > MAX_DOWNLOAD_BYTES:
+                        raise RuntimeError(f"File exceeds {MAX_DOWNLOAD_BYTES} byte limit")
+                    hasher = hashlib.sha256()
+                    written = 0
+                    last_progress = 5
+                    with temp_path.open("wb") as fh:
+                        for chunk in resp.iter_bytes(chunk_size=256 * 1024):
+                            if not chunk:
+                                continue
+                            if _job_state(job_id) == "Cancelled":
+                                temp_path.unlink(missing_ok=True)
+                                return
+                            written += len(chunk)
+                            if written > MAX_DOWNLOAD_BYTES:
+                                raise RuntimeError(f"File exceeds {MAX_DOWNLOAD_BYTES} byte limit")
+                            hasher.update(chunk)
+                            fh.write(chunk)
+                            if declared:
+                                pct = 5 + int(80 * written / max(1, int(declared)))
+                                if pct != last_progress:
+                                    last_progress = pct
+                                    _set_job(job_id, progress_percent=min(85, pct))
 
-            content_type = resp.headers.get("content-type", "").lower()
-            if resp.status_code in (403, 429) or "text/html" in content_type:
-                with db.connect() as conn:
-                    conn.execute(
-                        """
-                        UPDATE transfer_jobs
-                        SET state = 'NeedsBrowser', browser_url = ?, error_message = ?, updated_at_ms = ?
-                        WHERE job_id = ?
-                        """,
-                        (download_url, "Provider requires browser verification", _now_ms(), job_id),
-                    )
-                return
+                finally:
+                    resp.close()
 
-            resp.raise_for_status()
-            data = resp.content
-            temp_path.write_bytes(data)
-
-            with db.connect() as conn:
-                conn.execute(
-                    "UPDATE transfer_jobs SET state = 'Verifying', progress_percent = 85, updated_at_ms = ? WHERE job_id = ?",
-                    (_now_ms(), job_id),
-                )
-
+            _set_job(job_id, state="Verifying", progress_percent=90)
             validation = validate_magic_bytes_and_container(temp_path, expected_format)
             if not validation.valid:
                 temp_path.unlink(missing_ok=True)
-                with db.connect() as conn:
-                    conn.execute(
-                        "UPDATE transfer_jobs SET state = 'Failed', error_message = ?, updated_at_ms = ? WHERE job_id = ?",
-                        (validation.reason, _now_ms(), job_id),
-                    )
+                _set_job(job_id, state="Failed", error_message=validation.reason)
+                return
+            if _job_state(job_id) == "Cancelled":
+                temp_path.unlink(missing_ok=True)
                 return
 
-            sha256 = hashlib.sha256(data).hexdigest()
+            sha256 = hasher.hexdigest()
             final_path = cfg.books_dir / f"{sha256}.{expected_format.lower()}"
             temp_path.replace(final_path)
-
-            with db.connect() as conn:
-                conn.execute(
-                    """
-                    UPDATE transfer_jobs
-                    SET state = 'ReadyOnServer', progress_percent = 100, file_sha256 = ?, byte_size = ?,
-                        local_path = ?, error_message = NULL, updated_at_ms = ?
-                    WHERE job_id = ?
-                    """,
-                    (sha256, len(data), str(final_path), _now_ms(), job_id),
-                )
+            _set_job(
+                job_id,
+                state="ReadyOnServer",
+                progress_percent=100,
+                file_sha256=sha256,
+                byte_size=written,
+                local_path=str(final_path),
+                error_message=None,
+            )
         except Exception as exc:
             temp_path.unlink(missing_ok=True)
-            with db.connect() as conn:
-                conn.execute(
-                    "UPDATE transfer_jobs SET state = 'Failed', error_message = ?, updated_at_ms = ? WHERE job_id = ?",
-                    (str(exc), _now_ms(), job_id),
-                )
+            if _job_state(job_id) != "Cancelled":
+                _set_job(job_id, state="Failed", error_message=str(exc)[:500])
 
-    @app.post("/v1/transfers", response_model=TransferJobResponse)
+    def _run_transfer_async(job_id: str) -> None:
+        threading.Thread(target=_execute_transfer, args=(job_id,), daemon=True, name=f"transfer-{job_id[:8]}").start()
+
+    @app.post("/v1/transfers", response_model=TransferJobResponse, status_code=status.HTTP_202_ACCEPTED)
     def create_transfer(
         req: TransferCreateRequest,
         _: str = Depends(require_token),
     ) -> TransferJobResponse:
+        if req.format.upper().lstrip(".") not in ALLOWED_TRANSFER_FORMATS:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unsupported format '{req.format}'")
         _validate_provider_url(req.download_url)
         if _dir_size_bytes(cfg.data_dir) >= cfg.storage_quota_bytes:
             raise HTTPException(status_code=status.HTTP_507_INSUFFICIENT_STORAGE, detail="Server storage quota reached")
@@ -354,9 +413,11 @@ def create_app(
                 (_now_ms(), job_id),
             )
             updated = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
-            return _row_to_job(updated)
+            job = _row_to_job(updated)
+        (cfg.books_dir / f"{job_id}.part").unlink(missing_ok=True)
+        return job
 
-    @app.post("/v1/transfers/{job_id}/retry", response_model=TransferJobResponse)
+    @app.post("/v1/transfers/{job_id}/retry", response_model=TransferJobResponse, status_code=status.HTTP_202_ACCEPTED)
     def retry_transfer(job_id: str, _: str = Depends(require_token)) -> TransferJobResponse:
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
@@ -366,7 +427,7 @@ def create_app(
                 "UPDATE transfer_jobs SET state = 'Queued', error_message = NULL, updated_at_ms = ? WHERE job_id = ?",
                 (_now_ms(), job_id),
             )
-        _execute_transfer(job_id)
+        _run_transfer_async(job_id)
         with db.connect() as conn:
             updated = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
             return _row_to_job(updated)
@@ -377,12 +438,13 @@ def create_app(
             row = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
             if row is None or row["state"] != "ReadyOnServer" or not row["local_path"]:
                 raise HTTPException(status_code=404, detail="Verified file not ready")
-            file_path = Path(row["local_path"])
-            if not file_path.exists():
+            file_path = Path(row["local_path"]).resolve()
+            if cfg.books_dir.resolve() not in file_path.parents or not file_path.exists():
                 raise HTTPException(status_code=404, detail="File missing on server")
+            safe_title = re.sub(r"[\r\n\"\\/]+", "_", str(row["title"])).strip()[:120] or "book"
             return FileResponse(
                 path=str(file_path),
-                filename=f"{row['title']}.{row['format'].lower()}",
+                filename=f"{safe_title}.{row['format'].lower()}",
                 headers={"X-File-Sha256": row["file_sha256"] or ""},
             )
 
@@ -462,15 +524,20 @@ def create_app(
                         )
 
             server_rows = conn.execute(
-                "SELECT * FROM sync_records WHERE updated_at_ms >= ? ORDER BY updated_at_ms ASC",
-                (req.since_ms,),
+                "SELECT * FROM sync_records WHERE updated_at_ms >= ? "
+                "ORDER BY updated_at_ms ASC, record_type ASC, record_id ASC LIMIT ?",
+                (req.since_ms, req.limit + 1),
             ).fetchall()
             conflicts = conn.execute(
-                "SELECT * FROM sync_conflicts WHERE resolved = 0 ORDER BY created_at_ms DESC"
+                "SELECT * FROM sync_conflicts WHERE resolved = 0 ORDER BY created_at_ms DESC LIMIT 100"
             ).fetchall()
 
+        has_more = len(server_rows) > req.limit
+        page_rows = server_rows[: req.limit]
         return {
             "server_time_ms": _now_ms(),
+            "next_since_ms": int(page_rows[-1]["updated_at_ms"]) if has_more and page_rows else None,
+            "warnings": [],
             "records": [
                 {
                     "record_type": r["record_type"],
@@ -481,7 +548,7 @@ def create_app(
                     "updated_at_ms": r["updated_at_ms"],
                     "deleted_at_ms": r["deleted_at_ms"],
                 }
-                for r in server_rows
+                for r in page_rows
             ],
             "conflicts": [
                 {
@@ -499,7 +566,18 @@ def create_app(
 
     @app.post("/v1/backups")
     def create_backup(req: BackupCreateRequest, _: str = Depends(require_token)) -> dict[str, Any]:
-        raw = base64.b64decode(req.payload_b64)
+        if len(req.payload_b64) > (MAX_BACKUP_BYTES * 4 // 3) + 4096:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_TOO_LARGE, detail="Backup payload too large")
+        try:
+            raw = base64.b64decode(req.payload_b64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="payload_b64 is not valid base64")
+        if len(raw) > MAX_BACKUP_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_TOO_LARGE, detail="Backup payload too large")
+        try:
+            manifest = json.loads(req.manifest_json)
+        except (json.JSONDecodeError, TypeError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="manifest_json is not valid JSON")
         sha256 = hashlib.sha256(raw).hexdigest()
         backup_id = f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
         meta = {
@@ -508,7 +586,7 @@ def create_app(
             "sha256": sha256,
             "byte_size": len(raw),
             "created_at_ms": _now_ms(),
-            "manifest": json.loads(req.manifest_json),
+            "manifest": manifest,
         }
         (cfg.backups_dir / f"{backup_id}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
         (cfg.backups_dir / f"{backup_id}.bin").write_bytes(raw)
@@ -523,6 +601,8 @@ def create_app(
 
     @app.get("/v1/backups/{backup_id}")
     def get_backup(backup_id: str, _: str = Depends(require_token)) -> dict[str, Any]:
+        if Path(backup_id).name != backup_id:
+            raise HTTPException(status_code=404, detail="Backup not found")
         meta_file = cfg.backups_dir / f"{backup_id}.meta.json"
         bin_file = cfg.backups_dir / f"{backup_id}.bin"
         if not meta_file.exists() or not bin_file.exists():
@@ -536,6 +616,8 @@ def create_app(
         if not cfg.ai_enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Server AI is disabled")
         explanation, model = OllamaClient(cfg).explain_passage(req.book_title, req.passage_text)
+        if not explanation:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI backend unavailable")
         return {"explanation": explanation, "model": model}
 
     @app.post("/v1/ai/suggest-tags")
@@ -543,6 +625,8 @@ def create_app(
         if not cfg.ai_enabled:
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Server AI is disabled")
         tags, model = OllamaClient(cfg).suggest_tags(req.book_title, req.passage_text)
+        if not tags:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AI backend unavailable")
         return {"tags": tags, "model": model}
 
     @app.post("/v1/convert")
@@ -552,7 +636,9 @@ def create_app(
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
         safe_name = Path(filename).name
-        source_path = cfg.books_dir / safe_name
+        source_path = (cfg.books_dir / safe_name).resolve()
+        if cfg.books_dir.resolve() not in source_path.parents:
+            raise HTTPException(status_code=400, detail="Invalid filename")
         result = OfflineLegacyConverter().convert(source_path, source_format, cfg.converted_dir)
         if not result.success:
             raise HTTPException(status_code=422, detail=result.error_message or "Conversion failed")
@@ -561,6 +647,11 @@ def create_app(
             "target_format": result.target_format,
             "output_file": result.output_path.name if result.output_path else "",
         }
+
+    # Transfers left Queued by a previous run are resumed instead of sitting
+    # forever with no worker (see ServerDatabase.recover_interrupted_transfers).
+    for queued_id in db.queued_transfer_ids():
+        _run_transfer_async(queued_id)
 
     return app
 

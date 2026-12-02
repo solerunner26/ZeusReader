@@ -83,6 +83,10 @@ class OfflineLegacyConverter:
         if self.execute_subprocess:
             if fmt in LEGACY_EBOOK_FORMATS:
                 calibre = _find_calibre_binary()
+                if not calibre:
+                    return ConversionResult(
+                        False, None, "", "Calibre (ebook-convert) is not installed on the server"
+                    )
                 if calibre:
                     proc = subprocess.run(
                         [calibre, str(input_path), str(out_path)],
@@ -99,6 +103,10 @@ class OfflineLegacyConverter:
                         )
             elif fmt in LEGACY_DOC_FORMATS:
                 soffice = _find_libreoffice_binary()
+                if not soffice:
+                    return ConversionResult(
+                        False, None, "", "LibreOffice (soffice) is not installed on the server"
+                    )
                 if soffice:
                     proc = subprocess.run(
                         [soffice, "--headless", "--convert-to", "epub", "--outdir", str(output_dir), str(input_path)],

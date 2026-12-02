@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
 """
 
 
+#: Current on-disk schema version. Bump and extend MIGRATIONS when the schema changes.
+SCHEMA_VERSION = 1
+
+#: Ordered (from_version, SQL) migration steps applied inside a transaction.
+MIGRATIONS: list[tuple[int, str]] = []
+
+
 class ServerDatabase:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -90,7 +97,29 @@ class ServerDatabase:
             conn.executescript(SCHEMA_SQL)
             existing = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
             if existing is None:
-                conn.execute("INSERT INTO schema_version (version) VALUES (1)")
+                conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+                return
+            version = int(existing[0])
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"Server database schema v{version} is newer than this build supports "
+                    f"(v{SCHEMA_VERSION}); upgrade the server instead of downgrading the data"
+                )
+            for from_version, sql in MIGRATIONS:
+                if version == from_version:
+                    conn.executescript(sql)
+                    version += 1
+                    conn.execute("UPDATE schema_version SET version = ?", (version,))
+            if version != SCHEMA_VERSION:
+                raise RuntimeError(f"No migration path from server schema v{version} to v{SCHEMA_VERSION}")
+
+    def queued_transfer_ids(self) -> list[str]:
+        """Job ids waiting to run (used to resume work after a restart)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT job_id FROM transfer_jobs WHERE state = 'Queued' ORDER BY created_at_ms ASC"
+            ).fetchall()
+            return [str(r[0]) for r in rows]
 
     def recover_interrupted_transfers(self) -> int:
         """Marks in-flight server transfers interrupted by restart back to Queued."""

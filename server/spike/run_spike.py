@@ -7,9 +7,11 @@ from pathlib import Path
 from spike.provider import MemoryOfTheWorldConnector, verification_to_dict
 from spike.slum_status import fetch_slum_status
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-FIXTURES_DIR = REPO_ROOT / "fixtures"
-DOWNLOADS_DIR = REPO_ROOT / "server" / "downloads"
+# Paths are overridable so the spike can run from a checkout anywhere:
+#   ZEUS_SPIKE_FIXTURES_DIR, ZEUS_SPIKE_DOWNLOADS_DIR
+REPO_ROOT = Path(os.environ.get("ZEUS_REPO_ROOT", Path(__file__).resolve().parents[2]))
+FIXTURES_DIR = Path(os.environ.get("ZEUS_SPIKE_FIXTURES_DIR", REPO_ROOT / "fixtures"))
+DOWNLOADS_DIR = Path(os.environ.get("ZEUS_SPIKE_DOWNLOADS_DIR", REPO_ROOT / "server" / "downloads"))
 
 
 def sanitize_motw_payload(payload: dict) -> dict:
