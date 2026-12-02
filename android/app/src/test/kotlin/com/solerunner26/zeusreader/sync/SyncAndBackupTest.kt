@@ -81,6 +81,41 @@ class SyncAndBackupTest {
     }
 
     @Test
+    fun `server records apply locally including tombstones`() = runTest {
+        val passageRepo = PassageRepository(sourceDb.passageDao())
+        val folder = passageRepo.createFolder("Remote Quotes")
+        passageRepo.savePassage(
+            bookId = "w1",
+            editionId = "ed1",
+            folderId = folder.id,
+            text = "Applied from the server.",
+            originalText = "Applied from the server.",
+            locatorJson = "{}",
+            pageLabel = "p. 1",
+            chapterTitle = "Ch 1",
+            language = "en",
+            note = null,
+            tags = listOf("remote")
+        )
+        val sourceRepo = SyncAndBackupRepository(sourceDb.passageDao(), PrivateServerClient())
+        val targetRepo = SyncAndBackupRepository(targetDb.passageDao(), PrivateServerClient())
+        val records = sourceRepo.buildPassageSyncRecords()
+        records.forEach { targetRepo.applyServerRecord(it) }
+
+        assertEquals(1, targetDb.passageDao().observeActivePassages().first().size)
+        assertEquals(listOf("remote"), targetDb.passageDao().getTagsForPassage(
+            targetDb.passageDao().observeActivePassages().first().first().id
+        ))
+
+        val passageRecord = records.first { it.record_type == "Passage" }
+        targetRepo.applyServerRecord(
+            passageRecord.copy(deleted_at_ms = System.currentTimeMillis())
+        )
+        assertTrue(targetDb.passageDao().observeActivePassages().first().isEmpty())
+        assertEquals(1, targetDb.passageDao().observeAllPassagesIncludingDeleted().first().size)
+    }
+
+    @Test
     fun `server offline degrades gracefully without throwing`() = runTest {
         val syncRepo = SyncAndBackupRepository(sourceDb.passageDao(), PrivateServerClient())
         val res = syncRepo.syncWithServer("http://127.0.0.1:59999", "token")

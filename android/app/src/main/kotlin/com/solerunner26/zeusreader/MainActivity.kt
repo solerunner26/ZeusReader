@@ -40,15 +40,31 @@ class MainActivity : ComponentActivity() {
 
     private val uiConfigViewModel: AppUiConfigViewModel by viewModels()
     private var pendingSharedUris by mutableStateOf<List<Uri>>(emptyList())
+    private var handledSharedIntentIds by mutableStateOf<Set<String>>(emptySet())
     private var crashReportToShow by mutableStateOf<ReaderCrashReport?>(null)
+
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(
+            com.solerunner26.zeusreader.reader.prefs.AppLanguageManager.wrap(newBase)
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.solerunner26.zeusreader.ui.vocab.LanguagePackAutoInstaller.ensure(translationService, dictionaryRepository)
+        handledSharedIntentIds = savedInstanceState
+            ?.getStringArray(STATE_HANDLED_SHARED_INTENTS)
+            ?.toSet()
+            .orEmpty()
+        com.solerunner26.zeusreader.ui.vocab.LanguagePackAutoInstaller.ensureDictionary(dictionaryRepository)
         handleIncomingShareIntent(intent)
         enableEdgeToEdge()
         setContent {
             val uiConfig by uiConfigViewModel.config.collectAsStateWithLifecycle()
+            androidx.compose.runtime.LaunchedEffect(uiConfig.autoDownloadLanguagePacks) {
+                if (uiConfig.autoDownloadLanguagePacks) {
+                    com.solerunner26.zeusreader.ui.vocab.LanguagePackAutoInstaller.ensureDownloads(translationService)
+                }
+            }
             val effectiveHue by uiConfigViewModel.effectiveHue.collectAsStateWithLifecycle()
             val darkTheme = when (uiConfig.appTheme) {
                 AppTheme.LIGHT -> false
@@ -94,6 +110,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArray(STATE_HANDLED_SHARED_INTENTS, handledSharedIntentIds.toTypedArray())
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onResume() {
         super.onResume()
         val report = ReaderCrashGuard.consumeCrashReport(this)
@@ -116,7 +137,14 @@ class MainActivity : ComponentActivity() {
             else -> emptyList()
         }
         if (extracted.isNotEmpty()) {
-            pendingSharedUris = extracted
+            // The launching intent still carries EXTRA_STREAM after rotation;
+            // handle each set of shared URIs only once.
+            val intentId = extracted.joinToString("|") { it.toString() }
+            if (intentId !in handledSharedIntentIds) {
+                handledSharedIntentIds = handledSharedIntentIds + intentId
+                pendingSharedUris = extracted
+            }
+            intent.removeExtra(Intent.EXTRA_STREAM)
         }
     }
 
@@ -136,3 +164,6 @@ class MainActivity : ComponentActivity() {
             intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
         }
 }
+
+
+private const val STATE_HANDLED_SHARED_INTENTS = "handled_shared_intents"

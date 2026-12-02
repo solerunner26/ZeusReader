@@ -57,14 +57,14 @@ private class SanitizingContainer(
                     Try.success(ByteArray(0))
             }
         }
-        val lower = path.lowercase()
+        val lower = path.substringBefore('#').substringBefore('?').lowercase()
         val isMarkup = lower.endsWith(".xhtml") || lower.endsWith(".html") || lower.endsWith(".htm")
         if (!isMarkup) return original
 
         return object : TransformingResource(original, cacheBytes = true) {
             override suspend fun transform(data: Try<ByteArray, ReadError>): Try<ByteArray, ReadError> =
                 data.map { bytes ->
-                    val cleaned = EpubActiveContentSanitizer.sanitizeXhtml(bytes.toString(Charsets.UTF_8))
+                    val cleaned = EpubActiveContentSanitizer.sanitizeXhtml(decodeMarkupBytes(bytes))
                     cleaned.toByteArray(Charsets.UTF_8)
                 }
         }
@@ -184,7 +184,9 @@ class ReadiumEpubSession(
     suspend fun extractSectionPlainText(href: String?): String = withContext(Dispatchers.IO) {
         val pub = publication ?: return@withContext ""
         val order = pub.readingOrder
-        val targetLink = order.firstOrNull { it.href.toString() == href } ?: order.firstOrNull() ?: return@withContext ""
+        val target = normalizedHref(href)
+        val targetLink = order.firstOrNull { normalizedHref(it.href.toString()) == target }
+            ?: order.firstOrNull() ?: return@withContext ""
         readPlainTextFromLink(pub, targetLink)
     }
 
@@ -194,7 +196,8 @@ class ReadiumEpubSession(
     ): List<Pair<String, String>> = withContext(Dispatchers.IO) {
         val pub = publication ?: return@withContext emptyList()
         val order = pub.readingOrder
-        val idx = order.indexOfFirst { it.href.toString() == currentHref }.coerceAtLeast(0)
+        val target = normalizedHref(currentHref)
+        val idx = order.indexOfFirst { normalizedHref(it.href.toString()) == target }.coerceAtLeast(0)
         order.drop(idx + 1).take(count).mapNotNull { link ->
             val plain = readPlainTextFromLink(pub, link)
             if (plain.isBlank()) null else link.href.toString() to plain
@@ -205,7 +208,7 @@ class ReadiumEpubSession(
         val resource = pub.get(link) ?: return ""
         val rawHtml = try {
             when (val res = resource.read()) {
-                is Try.Success -> res.value.toString(Charsets.UTF_8)
+                is Try.Success -> decodeMarkupBytes(res.value)
                 is Try.Failure -> ""
             }
         } finally {
@@ -224,6 +227,20 @@ class ReadiumEpubSession(
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
         return SentenceSegmenter.stripHeadersAndFooters(bodyOnly)
+    }
+
+    private fun normalizedHref(href: String?): String =
+        href.orEmpty().substringBefore('#')
+
+    private fun decodeMarkupBytes(bytes: ByteArray): String {
+        val declared = runCatching {
+            val prefix = bytes.take(1024).toByteArray().toString(Charsets.US_ASCII)
+            Regex("encoding\\s*=\\s*['\"]([A-Za-z0-9._-]+)['\"]", RegexOption.IGNORE_CASE)
+                .find(prefix)?.groupValues?.get(1)
+        }.getOrNull()
+        val charset = declared?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() }
+            ?: Charsets.UTF_8
+        return bytes.toString(charset)
     }
 
     override fun close() {

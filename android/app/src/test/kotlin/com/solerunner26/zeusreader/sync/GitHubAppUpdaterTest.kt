@@ -31,7 +31,13 @@ class GitHubAppUpdaterTest {
                 {
                   "name": "zeusreader-0.5.0-private.apk",
                   "size": 150000000,
+                  "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                   "browser_download_url": "https://github.com/solerunner26/ZeusReader/releases/download/v0.5.0-private/zeusreader-0.5.0-private.apk"
+                },
+                {
+                  "name": "zeusreader-0.5.0-private.apk.sha256",
+                  "size": 96,
+                  "browser_download_url": "https://github.com/solerunner26/ZeusReader/releases/download/v0.5.0-private/zeusreader-0.5.0-private.apk.sha256"
                 }
               ]
             }
@@ -42,6 +48,8 @@ class GitHubAppUpdaterTest {
         assertEquals("v0.5.0-private", parsed?.tagName)
         assertTrue(parsed?.releaseNotes?.contains("Faster PDF OCR") == true)
         assertEquals(150000000L, parsed?.apkSizeBytes)
+        assertEquals("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", parsed?.expectedSha256)
+        assertTrue(parsed?.checksumDownloadUrl?.endsWith(".apk.sha256") == true)
 
         val sameVersion = GitHubAppUpdater.parseLatestReleaseJson(sampleJson, "0.5.0-private")
         assertNull(sameVersion)

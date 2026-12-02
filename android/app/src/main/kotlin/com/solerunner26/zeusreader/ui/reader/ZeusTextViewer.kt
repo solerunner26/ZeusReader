@@ -81,6 +81,7 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -137,6 +138,8 @@ fun ZeusTextViewer(
     var pinch by remember { mutableFloatStateOf(1f) }
     val style = look.style.copy(fontSize = look.style.fontSize * fontScale, lineHeight = look.style.lineHeight * fontScale)
     val latestOnPosition by rememberUpdatedState(onPosition)
+    val latestFontScale by rememberUpdatedState(fontScale)
+    val latestOnFontScale by rememberUpdatedState(onFontScale)
     androidx.activity.compose.BackHandler(enabled = selection != null) { selection = null }
 
     BoxWithConstraints(
@@ -154,12 +157,12 @@ fun ZeusTextViewer(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.count { it.pressed } >= 2) {
                             pinching = true
-                            pinch = (pinch * event.calculateZoom()).coerceIn(0.5f / fontScale, 2.6f / fontScale)
+                            pinch = (pinch * event.calculateZoom()).coerceIn(0.5f / latestFontScale, 2.6f / latestFontScale)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
                     } while (event.changes.any { it.pressed })
                     if (pinching) {
-                        onFontScale((fontScale * pinch).coerceIn(0.6f, 2.6f))
+                        latestOnFontScale((latestFontScale * pinch).coerceIn(0.6f, 2.6f))
                         pinch = 1f
                     }
                 }
@@ -243,13 +246,29 @@ private fun ScrollLayout(
     // Flat list of (chapter, paragraph) for loaded chapters; neighbours load as you approach them.
     val loaded = chapters.keys.sorted()
     val items = loaded.flatMap { c -> chapters[c]!!.paragraphs.indices.map { c to it } }
-    val startIndex = items.indexOfFirst { it.first == start.chapter && it.second >= start.paragraph }.coerceAtLeast(0)
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
+    val latestItems by rememberUpdatedState(items)
+    val state = rememberLazyListState()
+    var startApplied by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { requestChapter(start.chapter) }
+    LaunchedEffect(items, start) {
+        // The starting chapter usually is not loaded on first composition.
+        // Restore the saved paragraph once, as soon as it exists in the list.
+        if (!startApplied) {
+            val idx = items.indexOfFirst { it.first == start.chapter && it.second >= start.paragraph }
+            if (idx >= 0) {
+                state.scrollToItem(idx)
+                startApplied = true
+            }
+        }
+    }
     LaunchedEffect(jumps) {
         jumps.collect { pos ->
             requestChapter(pos.chapter)
-            val idx = items.indexOfFirst { it.first == pos.chapter && it.second >= pos.paragraph }
+            // Do not capture a stale item list: wait until the target chapter
+            // has actually been loaded, then scroll to it.
+            val idx = snapshotFlow { latestItems }
+                .first { list -> list.any { it.first == pos.chapter && it.second >= pos.paragraph } }
+                .indexOfFirst { it.first == pos.chapter && it.second >= pos.paragraph }
             if (idx >= 0) state.scrollToItem(idx)
         }
     }
@@ -320,8 +339,14 @@ private fun PagesLayout(
     val pages = remember(current, style, widthPx, usable) {
         if (current == null) emptyList() else paginate(current, style, widthPx, usable, gapPx) { t, s -> measurer.measure(AnnotatedString(t), s, constraints = Constraints(maxWidth = widthPx)) }
     }
-    if (pages.isNotEmpty() && page < 0) {
-        page = if (targetParagraph == Int.MAX_VALUE) pages.lastIndex else pages.indexOfFirst { pg -> pg.any { it.paragraph >= targetParagraph } }.coerceAtLeast(0)
+    LaunchedEffect(pages, targetParagraph) {
+        if (pages.isNotEmpty() && page < 0) {
+            page = if (targetParagraph == Int.MAX_VALUE) {
+                pages.lastIndex
+            } else {
+                pages.indexOfFirst { pg -> pg.any { it.paragraph >= targetParagraph } }.coerceAtLeast(0)
+            }
+        }
     }
     LaunchedEffect(chapter, page, pages.size) {
         pages.getOrNull(page)?.firstOrNull()?.let { onPosition(TextPos(chapter, it.paragraph)) }

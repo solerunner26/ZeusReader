@@ -33,4 +33,12 @@ object HtmlSandboxPolicy {
 
     fun sanitizeHtmlDocument(rawHtml: String): String =
         EpubActiveContentSanitizer.sanitizeXhtml(rawHtml)
+
+    /** Returns only the body's inner HTML when handed a complete document. */
+    fun extractBodyContent(html: String): String {
+        val body = Regex("(?is)<body\\b[^>]*>(.*?)</body\\s*>").find(html)?.groupValues?.get(1)
+        return (body ?: html)
+            .replace(Regex("(?is)<!doctype[^>]*>"), "")
+            .replace(Regex("(?is)</?(html|head|body)\\b[^>]*>"), "")
+    }
 }

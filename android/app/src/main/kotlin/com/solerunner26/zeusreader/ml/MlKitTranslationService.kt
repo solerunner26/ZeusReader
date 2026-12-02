@@ -124,7 +124,7 @@ class MlKitTranslationService @Inject constructor(
             if (!runCatching { withTimeout(STATUS_TIMEOUT_MS) { isModelDownloaded(model) } }.getOrDefault(false)) {
                 withTimeout(MODEL_DOWNLOAD_TIMEOUT_MS) {
                     suspendCancellableCoroutine<Unit> { cont ->
-                        translatorFor(target).downloadModelIfNeeded(DownloadConditions.Builder().build())
+                        translatorFor(target).downloadModelIfNeeded(DownloadConditions.Builder().requireWifi().build())
                             .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
                             .addOnFailureListener { exc -> if (cont.isActive) cont.resumeWithException(exc) }
                     }

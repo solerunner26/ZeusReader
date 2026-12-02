@@ -57,9 +57,16 @@ fun HtmlReaderScreen(
 
     val htmlFile = remember(localPath) { File(localPath) }
     val baseDir = remember(htmlFile) { htmlFile.parentFile ?: htmlFile }
-    val sanitizedHtml = remember(localPath) {
-        val raw = runCatching { htmlFile.readText(Charsets.UTF_8) }.getOrDefault("<p>Unable to read HTML file.</p>")
-        HtmlSandboxPolicy.sanitizeHtmlDocument(raw)
+    // Reading and regex-sanitizing a whole book on the composition thread can jank/ANR.
+    val sanitizedHtml by androidx.compose.runtime.produceState(
+        initialValue = "<p>Loading…</p>",
+        localPath
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val raw = runCatching { htmlFile.readText(Charsets.UTF_8) }
+                .getOrDefault("<p>Unable to read HTML file.</p>")
+            HtmlSandboxPolicy.sanitizeHtmlDocument(raw)
+        }
     }
 
     val bgHex = String.format("#%06X", 0xFFFFFF and settings.theme.backgroundColor.toArgb())
@@ -76,11 +83,12 @@ fun HtmlReaderScreen(
           font-family: ${settings.fontChoice.cssName}, sans-serif;
         }
         img { max-width: 100%; height: auto; }
-        </style></head><body>$sanitizedHtml</body></html>
+        </style></head><body>${HtmlSandboxPolicy.extractBodyContent(sanitizedHtml)}</body></html>
         """.trimIndent()
     }
 
     var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
+    var rendererGeneration by remember { mutableStateOf(0) }
     ReaderFrame(
         title = title,
         meta = "HTML",
@@ -91,6 +99,7 @@ fun HtmlReaderScreen(
         tools = listOf(ReaderTool("Appearance", Icons.Rounded.TextFields) { showTypographySheet = true }),
         modifier = modifier
     ) {
+        androidx.compose.runtime.key(rendererGeneration) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -111,6 +120,8 @@ fun HtmlReaderScreen(
                             // The renderer crashed or was killed for memory: drop this WebView instead of crashing the reader.
                             (view?.parent as? android.view.ViewGroup)?.removeView(view)
                             view?.destroy()
+                            lastLoadedHtml = null
+                            rendererGeneration++
                             return true
                         }
 
@@ -140,8 +151,13 @@ fun HtmlReaderScreen(
                     lastLoadedHtml = styledHtml
                     webView.loadDataWithBaseURL(baseDir.toURI().toString(), styledHtml, "text/html", "utf-8", null)
                 }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.destroy()
             }
         )
+        }
         WarmLightOverlay(settings.warmLightStrength)
     }
 

@@ -48,6 +48,14 @@ class ReaderActivity : FragmentActivity() {
     private val _volumeTurnEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     private val volumeTurnEvents = _volumeTurnEvents.asSharedFlow()
     private var volumeTurnEnabled: Boolean = false
+    private var previousExceptionHandler: Thread.UncaughtExceptionHandler? = null
+    private var installedExceptionHandler: Thread.UncaughtExceptionHandler? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(
+            com.solerunner26.zeusreader.reader.prefs.AppLanguageManager.wrap(newBase)
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +80,8 @@ class ReaderActivity : FragmentActivity() {
         val localPath = intent.getStringExtra(EXTRA_LOCAL_PATH).orEmpty()
 
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        previousExceptionHandler = previousHandler
+        installedExceptionHandler = Thread.UncaughtExceptionHandler { thread, throwable ->
             ReaderCrashGuard.recordCrash(
                 context = applicationContext,
                 bookTitle = title,
@@ -85,6 +94,7 @@ class ReaderActivity : FragmentActivity() {
                 exitProcess(1)
             }
         }
+        Thread.setDefaultUncaughtExceptionHandler(installedExceptionHandler)
 
         enableEdgeToEdge()
         setContent {
@@ -154,6 +164,14 @@ class ReaderActivity : FragmentActivity() {
 
     private var resumedAtMs: Long = 0L
 
+    override fun onDestroy() {
+        // Do not leak the reader-process crash handler beyond this activity.
+        if (Thread.getDefaultUncaughtExceptionHandler() == installedExceptionHandler) {
+            Thread.setDefaultUncaughtExceptionHandler(previousExceptionHandler)
+        }
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         resumedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -182,6 +200,17 @@ class ReaderActivity : FragmentActivity() {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        // Consume the matching key-up too, otherwise Android still changes the
+        // volume (and can show the volume HUD) after a volume-key page turn.
+        if (volumeTurnEnabled &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     companion object {

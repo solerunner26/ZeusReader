@@ -1,11 +1,26 @@
 #!/bin/sh
-# Sunset pre-commit: run the UI gate when files under ui/ (or Navigation.kt) change.
-# Enable once per clone:  git config core.hooksPath .githooks   (works in Git Bash on Windows too)
-changed=$(git diff --cached --name-only | grep -E 'zeusreader/(ui/|Navigation\.kt)' || true)
-[ -z "$changed" ] && exit 0
-cd android || exit 1
-if [ -f gradlew.bat ] && [ "$OS" = "Windows_NT" ]; then
-  ./gradlew.bat uiCheck --console=plain || { echo "uiCheck failed — commit blocked."; exit 1; }
-else
-  sh ./gradlew uiCheck --console=plain || { echo "uiCheck failed — commit blocked."; exit 1; }
+# Run the smallest relevant gate for staged files.
+# Enable once per clone: git config core.hooksPath .githooks
+set -e
+changed=$(git diff --cached --name-only)
+
+if echo "$changed" | grep -Eq 'zeusreader/(ui/|Navigation\.kt)'; then
+  echo "Running Android uiCheck..."
+  cd android
+  if [ -f gradlew.bat ] && [ "$OS" = "Windows_NT" ]; then
+    ./gradlew.bat uiCheck --console=plain
+  else
+    sh ./gradlew uiCheck --console=plain
+  fi
+  cd ..
+fi
+
+if echo "$changed" | grep -q '^server/'; then
+  echo "Running server tests..."
+  (cd server && python -m pytest -q)
+fi
+
+if echo "$changed" | grep -q '^relay/'; then
+  echo "Running relay typecheck/tests..."
+  (cd relay && npm run typecheck && npm test)
 fi

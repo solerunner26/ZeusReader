@@ -187,7 +187,8 @@ class PdfReaderViewModel @Inject constructor(
     private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
-    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.PREFER_PRIVATE_SERVER)
+    // Privacy default: book text stays on-device unless the user opts into the server engine.
+    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
     val translationEnginePreference: StateFlow<TranslationEnginePreference> = _translationEnginePreference.asStateFlow()
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
@@ -358,12 +359,16 @@ class PdfReaderViewModel @Inject constructor(
     fun requestBookPage(i: Int) {
         if (i < 0 || i >= totalPages || _bookPages.value.containsKey(i) || !loadingBookPages.add(i)) return
         viewModelScope.launch {
-            val text = pageText(i)
-            val paragraphs = text.chars.indices.groupBy { text.chars[it].block }.values
-                .map { idx -> text.textBetween(idx.first(), idx.last()) }
-                .map { it.replace('\n', ' ').trim() }
-                .filter { it.isNotBlank() }
-            _bookPages.value = _bookPages.value + (i to TextChapter(i, "Page ${i + 1}", paragraphs.ifEmpty { listOf("(This page has no text — switch to Pages or Scroll to see it.)") }))
+            try {
+                val text = pageText(i)
+                val paragraphs = text.chars.indices.groupBy { text.chars[it].block }.values
+                    .map { idx -> text.textBetween(idx.first(), idx.last()) }
+                    .map { it.replace('\n', ' ').trim() }
+                    .filter { it.isNotBlank() }
+                _bookPages.value = _bookPages.value + (i to TextChapter(i, "Page ${i + 1}", paragraphs.ifEmpty { listOf("(This page has no text — switch to Pages or Scroll to see it.)") }))
+            } finally {
+                loadingBookPages.remove(i)
+            }
         }
     }
 
@@ -619,18 +624,28 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+
     fun search(query: String) {
         val active = session ?: return
         activeSearchQuery = query.trim()
         _activeQuery.value = activeSearchQuery
-        viewModelScope.launch {
+        searchJob?.cancel()
+        if (activeSearchQuery.isBlank()) {
+            _searchHits.value = emptyList()
+            _searchQuads.value = emptyList()
+            _isSearching.value = false
+            return
+        }
+        searchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(300)
             _isSearching.value = true
             try {
-                _searchHits.value = active.searchText(query)
+                _searchHits.value = active.searchText(activeSearchQuery)
                 val current = (_uiState.value as? PdfReaderUiState.Ready)?.currentPage ?: 0
                 _searchQuads.value = active.findNormalizedSearchQuads(current, activeSearchQuery)
             } finally {
-                _isSearching.value = false
+                if (searchJob == coroutineContext[kotlinx.coroutines.Job]) _isSearching.value = false
             }
         }
     }
@@ -653,7 +668,10 @@ class PdfReaderViewModel @Inject constructor(
         }
     }
 
+    private var loadPageJob: kotlinx.coroutines.Job? = null
+
     private fun loadPage(pageIndex: Int, scale: Float, scrollX: Float, scrollY: Float) {
+        loadPageJob?.cancel()
         val activeSession = session ?: return
         val editionId = editionIdFlow.value ?: return
         val currentSettings = settings.value
@@ -672,7 +690,7 @@ class PdfReaderViewModel @Inject constructor(
             outline = outlineEntries
         )
 
-        viewModelScope.launch {
+        loadPageJob = viewModelScope.launch {
             if (currentSettings.pdfReflowMode) {
                 val textResult = activeSession.extractReflowedPageText(pageIndex)
                 textResult.fold(

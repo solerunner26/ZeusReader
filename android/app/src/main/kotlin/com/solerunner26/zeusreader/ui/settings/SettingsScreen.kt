@@ -39,12 +39,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.solerunner26.zeusreader.R
 import com.solerunner26.zeusreader.reader.prefs.AppLanguage
 import com.solerunner26.zeusreader.reader.prefs.AppTheme
 import com.solerunner26.zeusreader.reader.prefs.AppUiConfig
@@ -105,6 +107,11 @@ fun SettingsScreen(
         onToggleGlassUi = viewModel::setGlassUi,
         onToggleAestheticElements = viewModel::setAestheticElements,
         onToggleMasterAnimations = viewModel::setMasterAnimations,
+        onToggleAnimatedGlare = viewModel::setAnimatedGlare,
+        onToggleAnimatedBorders = viewModel::setAnimatedBorders,
+        onToggleEmbossedEffects = viewModel::setEmbossedEffects,
+        onTogglePointerHoverEffects = viewModel::setPointerHoverEffects,
+        onToggleAutoDownloadLanguagePacks = viewModel::setAutoDownloadLanguagePacks,
         onSelectThemePack = viewModel::setThemePack,
         modifier = modifier
     )
@@ -128,9 +135,14 @@ internal fun SettingsScreenContent(
     onAuraIntensityChange: (Float) -> Unit,
     onSelectReaderSurface: (ReaderSurface) -> Unit,
     onToggleFocusRibbon: (Boolean) -> Unit,
-    @Suppress("UNUSED_PARAMETER") onToggleGlassUi: (Boolean) -> Unit,
+    onToggleGlassUi: (Boolean) -> Unit,
     onToggleAestheticElements: (Boolean) -> Unit,
     onToggleMasterAnimations: (Boolean) -> Unit,
+    onToggleAnimatedGlare: (Boolean) -> Unit = {},
+    onToggleAnimatedBorders: (Boolean) -> Unit = {},
+    onToggleEmbossedEffects: (Boolean) -> Unit = {},
+    onTogglePointerHoverEffects: (Boolean) -> Unit = {},
+    onToggleAutoDownloadLanguagePacks: (Boolean) -> Unit = {},
     onSelectThemePack: (ZeusPack) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -139,7 +151,7 @@ internal fun SettingsScreenContent(
     val currentPack = ZeusPack.fromHue(config.themeHue)
 
     Column(modifier.fillMaxSize().statusBarsPadding()) {
-        ZeusTopBar("Settings", subtitle = "Look, reading and updates", onBack = onBack)
+        ZeusTopBar(stringResource(R.string.settings_title), subtitle = stringResource(R.string.settings_subtitle), onBack = onBack)
         Column(
             Modifier
                 .fillMaxSize()
@@ -169,11 +181,26 @@ internal fun SettingsScreenContent(
                 Text(if (darkTheme) "Night: obsidian canvas with a glowing accent." else "Day: warm alabaster canvas with soft shadows.", style = type.caption, color = c.muted)
             }
 
-            SectionCard(title = "Language") {
+            SectionCard(title = stringResource(R.string.settings_language)) {
                 ZeusSegmented(
                     options = AppLanguage.entries.map { it.label },
                     selectedIndex = AppLanguage.entries.indexOf(config.appLanguage).coerceAtLeast(0),
                     onSelect = { onSelectLanguage(AppLanguage.entries[it]) }
+                )
+            }
+
+            SectionCard(title = stringResource(R.string.settings_privacy_offline)) {
+                SwitchRow(
+                    stringResource(R.string.settings_auto_download_language_packs),
+                    config.autoDownloadLanguagePacks,
+                    onToggleAutoDownloadLanguagePacks,
+                    subtitle = stringResource(R.string.settings_auto_download_language_packs_subtitle),
+                    icon = Icons.Rounded.CloudDownload
+                )
+                Text(
+                    stringResource(R.string.settings_translation_privacy_note),
+                    style = type.caption,
+                    color = c.muted
                 )
             }
 
@@ -194,6 +221,16 @@ internal fun SettingsScreenContent(
                 SwitchRow("Match book cover", config.hueFromCover, onToggleHueFromCover, subtitle = "Pick the theme pack from the book you're reading", icon = Icons.Rounded.Palette)
                 ZeusDivider()
                 SliderRow("Background glow", "${(config.auraIntensity * 100).roundToInt()}%", config.auraIntensity, onAuraIntensityChange)
+                ZeusDivider()
+                SwitchRow("Glass UI", config.glassUi, onToggleGlassUi, subtitle = "Translucent cards and bars", icon = Icons.Rounded.AutoAwesome)
+                ZeusDivider()
+                SwitchRow("Animated glare", config.animatedGlare, onToggleAnimatedGlare, subtitle = "Moving shine on highlighted surfaces", icon = Icons.Rounded.AutoAwesome)
+                ZeusDivider()
+                SwitchRow("Animated borders", config.animatedBorders, onToggleAnimatedBorders, subtitle = "Breathing outlines on selected cards", icon = Icons.Rounded.AutoAwesome)
+                ZeusDivider()
+                SwitchRow("Embossed effects", config.embossedEffects, onToggleEmbossedEffects, subtitle = "Raised, tactile surfaces", icon = Icons.Rounded.AutoAwesome)
+                ZeusDivider()
+                SwitchRow("Pointer hover effects", config.pointerHoverEffects, onTogglePointerHoverEffects, subtitle = "Hover lift on tablets and desktop pointers", icon = Icons.Rounded.AutoAwesome)
             }
 
             SectionCard(title = "Tools") {

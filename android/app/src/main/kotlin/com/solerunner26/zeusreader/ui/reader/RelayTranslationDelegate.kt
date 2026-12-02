@@ -25,15 +25,26 @@ class RelayTranslationDelegate(
     private var previousRun: String = ""
 
     @Volatile
+    private var previousBookTitle: String = ""
+
+    @Volatile
     private var disabledUntil = 0L
 
     override suspend fun translateBatch(sentences: List<String>, target: StudyTargetLanguage): Result<List<String>> =
         withContext(Dispatchers.IO) {
             if (System.currentTimeMillis() < disabledUntil) return@withContext Result.failure(IllegalStateException("AI translation paused"))
             val prefs = context.getSharedPreferences("zeus_server_config", Context.MODE_PRIVATE)
-            val base = prefs.getString("server_url", DEFAULT_URL)?.trimEnd('/').orEmpty()
-            val token = prefs.getString("pairing_token", DEFAULT_TOKEN).orEmpty()
-            if (base.isBlank()) return@withContext Result.failure(IllegalStateException("No relay configured"))
+            val base = prefs.getString("server_url", "")?.trimEnd('/').orEmpty()
+            val token = prefs.getString("pairing_token", "").orEmpty()
+            if (base.isBlank() || token.isBlank() || token == LEGACY_PUBLIC_TOKEN) {
+                return@withContext Result.failure(IllegalStateException("No relay configured"))
+            }
+            // Context from a different book must never bleed into this one.
+            val title = bookTitle()
+            if (title != previousBookTitle) {
+                previousBookTitle = title
+                previousRun = ""
+            }
             runCatching {
                 val body = JSONObject()
                     .put("sentences", JSONArray(sentences))
@@ -52,8 +63,9 @@ class RelayTranslationDelegate(
                     conn.outputStream.use { it.write(body.toString().toByteArray()) }
                     val code = conn.responseCode
                     if (code == 404) {
-                        // Relay not updated yet: stop asking for a while and use on-device translation.
-                        disabledUntil = System.currentTimeMillis() + 30 * 60_000L
+                        // Relay not updated yet: back off briefly (not half an
+                        // hour) and let the engine use on-device translation.
+                        disabledUntil = System.currentTimeMillis() + 5 * 60_000L
                         error("AI translation not available on this relay")
                     }
                     if (code !in 200..299) error("AI translation failed ($code)")
@@ -70,7 +82,7 @@ class RelayTranslationDelegate(
         }
 
     companion object {
-        const val DEFAULT_URL = "https://zeusreader-relay.jaldip-sac.workers.dev"
-        const val DEFAULT_TOKEN = "zeus-dev-pairing-token"
+        /** Public default that shipped in older builds; never a valid credential. */
+        const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"
     }
 }

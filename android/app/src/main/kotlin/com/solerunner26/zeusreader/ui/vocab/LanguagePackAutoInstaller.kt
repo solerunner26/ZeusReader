@@ -10,18 +10,36 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Gets the dictionary and the हिन्दी / ગુજરાતી packs onto the phone without the reader having to remember:
- * on every app start it unpacks the offline dictionary and quietly downloads any missing language pack.
- * Runs once per process, in the background; failures are retried on the next start.
+ * Prepares offline language support without surprising the reader with large
+ * downloads: the bundled dictionary is unpacked in the background, while ML Kit
+ * language packs (~tens of MB each) download only after the user explicitly
+ * opts in in Settings. Pack downloads themselves require Wi-Fi.
  */
 object LanguagePackAutoInstaller {
-    private val started = AtomicBoolean(false)
+    private val dictionaryStarted = AtomicBoolean(false)
+    private val downloadsStarted = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun ensure(translation: TranslationService, dictionary: OfflineDictionaryRepository) {
-        if (!started.compareAndSet(false, true)) return
+    /** Backwards-compatible entry point; downloads require explicit opt-in. */
+    fun ensure(
+        translation: TranslationService,
+        dictionary: OfflineDictionaryRepository,
+        allowDownloads: Boolean = false
+    ) {
+        ensureDictionary(dictionary)
+        if (allowDownloads) ensureDownloads(translation)
+    }
+
+    fun ensureDictionary(dictionary: OfflineDictionaryRepository) {
+        if (!dictionaryStarted.compareAndSet(false, true)) return
         scope.launch {
             runCatching { dictionary.lookup("book", allowMlKitFallback = false) }
+        }
+    }
+
+    fun ensureDownloads(translation: TranslationService) {
+        if (!downloadsStarted.compareAndSet(false, true)) return
+        scope.launch {
             for (lang in StudyTargetLanguage.entries) {
                 if (!runCatching { translation.isLanguageReady(lang) }.getOrDefault(false)) {
                     translation.downloadLanguagePack(lang)

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">सेटिंग्स</string>
+    <string name="settings_subtitle">रूप, पढ़ना और अपडेट</string>
+    <string name="settings_language">भाषा</string>
+    <string name="settings_privacy_offline">निजता और ऑफ़लाइन</string>
+    <string name="settings_auto_download_language_packs">भाषा पैक अपने-आप डाउनलोड करें</string>
+    <string name="settings_auto_download_language_packs_subtitle">केवल Wi-Fi पर, और केवल आपके चालू करने के बाद</string>
+    <string name="settings_translation_privacy_note">जब तक आप किसी किताब में निजी-सर्वर इंजन नहीं चुनते, अनुवाद इस फोन पर ही रहते हैं।</string>
+</resources>

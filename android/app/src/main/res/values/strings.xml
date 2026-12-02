@@ -21,4 +21,11 @@
     <string name="reader_move_up">Move page up</string>
     <string name="reader_move_down">Move page down</string>
     <string name="reader_save_order">Save order</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_subtitle">Look, reading and updates</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_privacy_offline">Privacy &amp; offline</string>
+    <string name="settings_auto_download_language_packs">Auto-download language packs</string>
+    <string name="settings_auto_download_language_packs_subtitle">Wi-Fi only, and only after you turn this on</string>
+    <string name="settings_translation_privacy_note">Translations stay on this phone unless you choose the private-server engine inside a book.</string>
 </resources>

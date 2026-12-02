@@ -115,9 +115,15 @@ class TranslatedReadingEngine @Inject constructor(
         val startAt = (startFraction.coerceIn(0f, 1f) * sentences.size).toInt()
         val ordered = translatableIdx.filter { it >= startAt } + translatableIdx.filter { it < startAt }
         val translatedByIdx = HashMap<Int, String?>()
+        val enginesUsed = mutableSetOf<String>()
         val done = sentences.indices.filter { it !in translatableIdx }.toMutableSet()
         for (batch in ordered.chunked(STREAM_BATCH)) {
-            val out = translateSentences(batch.map { sentences[it] }, glossaryTerms, targetLang, enginePreference)
+            val (out, usedServer) = translateSentences(batch.map { sentences[it] }, glossaryTerms, targetLang, enginePreference)
+            enginesUsed += if (usedServer) {
+                TranslationEnginePreference.PREFER_PRIVATE_SERVER.engineIdVersion
+            } else {
+                TranslationEnginePreference.ON_DEVICE_MLKIT.engineIdVersion
+            }
             batch.forEachIndexed { k, idx -> translatedByIdx[idx] = out.getOrNull(k) }
             done += batch
             if (onProgress != null && done.size < sentences.size) {
@@ -149,8 +155,13 @@ class TranslatedReadingEngine @Inject constructor(
                 keptUntranslated = translated == sentence
             )
         }
+        // Cache under the engine that actually produced the text. Previously a
+        // server failure that fell back to ML Kit was still cached as
+        // "server_ai_v1", poisoning the server cache with on-device output.
+        // Mixed-engine passages are not cached at all.
+        val actualEngineId = enginesUsed.singleOrNull()
         // Only a fully translated passage is cached: a partial cache would keep failed sentences in English forever.
-        if (failed == 0 && pairs.isNotEmpty()) {
+        if (failed == 0 && pairs.isNotEmpty() && actualEngineId != null) {
             libraryDao.upsertTranslationCacheEntries(
                 pairs.map {
                     TranslationCacheEntity(
@@ -159,7 +170,7 @@ class TranslatedReadingEngine @Inject constructor(
                         sourcePassageHash = passageHash,
                         sentenceIndex = it.sentenceIndex,
                         targetLang = targetLang.code,
-                        engineIdVersion = effectiveEngineId,
+                        engineIdVersion = actualEngineId,
                         glossaryRevision = glossaryRevision,
                         sourceSentence = it.sourceEnglish,
                         translatedSentence = it.translatedText,
@@ -218,14 +229,18 @@ class TranslatedReadingEngine @Inject constructor(
         }
     }
 
-    /** Translates [sentences] in one batch (server first when preferred, then the warm on-device model). Null = failed. */
+    /**
+     * Translates [sentences] in one batch (server first when preferred, then the
+     * warm on-device model). Returns the translations (null = failed) plus
+     * whether the server engine produced them, so callers can cache honestly.
+     */
     private suspend fun translateSentences(
         sentences: List<String>,
         glossaryTerms: List<String>,
         targetLang: StudyTargetLanguage,
         enginePreference: TranslationEnginePreference
-    ): List<String?> {
-        if (sentences.isEmpty()) return emptyList()
+    ): Pair<List<String?>, Boolean> {
+        if (sentences.isEmpty()) return emptyList<String?>() to false
         val masked = sentences.map { protectGlossaryTerms(it, glossaryTerms) }
         val maskedText = masked.map { it.first }
         val server = if (enginePreference == TranslationEnginePreference.PREFER_PRIVATE_SERVER) {
@@ -233,8 +248,13 @@ class TranslatedReadingEngine @Inject constructor(
         } else {
             null
         }
+        val usedServer = server != null
         val raw: List<String?> = server ?: mlKitTranslationService.translateManyFromEnglish(maskedText, targetLang)
-        return raw.mapIndexed { i, out -> out?.takeIf { it.isNotBlank() }?.let { restoreGlossaryTerms(it, masked[i].second) } }
+        val restored = raw.mapIndexed { i, out ->
+            out?.takeIf { it.isNotBlank() }?.let { restoreGlossaryTerms(it, masked[i].second) }
+        }
+        // If masking tokens survive restoration, the output is not trustworthy.
+        return restored.map { out -> out?.takeUnless { Regex("ZXG\\d+").containsMatchIn(it) } } to usedServer
     }
 
     companion object {

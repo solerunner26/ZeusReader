@@ -33,10 +33,12 @@ class AppUpdateViewModel @Inject constructor(
     val uiState: StateFlow<AppUpdateUiState> = _uiState.asStateFlow()
 
     init {
-        checkNow(silentIfUpToDate = true)
+        // Opening Settings should not hit GitHub on every app start.
+        if (updater.shouldAutoCheck()) checkNow(silentIfUpToDate = true)
     }
 
     fun checkNow(silentIfUpToDate: Boolean = false) {
+        updater.recordUpdateCheck()
         viewModelScope.launch {
             _uiState.update { it.copy(isChecking = true, statusMessage = null) }
             updater.checkForUpdate(BuildConfig.VERSION_NAME)

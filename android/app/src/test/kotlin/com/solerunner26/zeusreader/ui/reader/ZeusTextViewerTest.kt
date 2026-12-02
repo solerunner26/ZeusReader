@@ -10,6 +10,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -94,6 +97,46 @@ class ZeusTextViewerTest {
         rule.waitForIdle()
         assertEquals(SelectionAction.HIGHLIGHT, action?.first)
         assertTrue(action!!.second.isNotBlank())
+    }
+
+    @Test
+    fun scrollJumpWaitsForChapterToLoad() {
+        var chapters by mutableStateOf<Map<Int, TextChapter>>(emptyMap())
+        val jumps = MutableSharedFlow<TextPos>(extraBufferCapacity = 1)
+        val positions = mutableListOf<TextPos>()
+        val chapter = TextChapter(
+            1,
+            "Chapter 2",
+            listOf("Chapter 2") + List(12) { "Delayed paragraph $it with enough text to be laid out." }
+        )
+        rule.setContent {
+            PreviewTheme {
+                ZeusTextViewer(
+                    chapterCount = 2,
+                    chapters = chapters,
+                    requestChapter = {},
+                    layout = PdfLayout.SCROLL,
+                    start = TextPos(0, 0),
+                    look = TextLook(ZeusType.readingFor("en", TextStyle(fontSize = 18f.sp, lineHeight = 27f.sp)), Color(0xFF1C1C19), Color(0xFFFAF8F3), 60f),
+                    fontScale = 1f,
+                    onFontScale = {},
+                    marks = emptyList(),
+                    searchQuery = "",
+                    jumps = jumps,
+                    onPosition = { positions += it },
+                    onTurn = { _, doTurn -> doTurn() },
+                    onWordTap = {},
+                    onTapEmpty = {},
+                    onSelectionAction = { _, _, _, _, _, _, _, _ -> }
+                )
+            }
+        }
+        rule.waitForIdle()
+        chapters = mapOf(1 to chapter)
+        rule.waitForIdle()
+        assertTrue(jumps.tryEmit(TextPos(1, 4)))
+        rule.waitForIdle()
+        assertTrue("jump should land in loaded chapter", positions.any { it.chapter == 1 })
     }
 
     @Test

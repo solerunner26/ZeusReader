@@ -76,6 +76,9 @@ class AppUiConfigViewModel @Inject constructor(
     fun setThemePack(pack: ZeusPack) = update { it.copy(themeHue = pack.hue, hueFromCover = false) }
     fun setAnimatedGlare(enabled: Boolean) = update { it.copy(animatedGlare = enabled) }
     fun setAnimatedBorders(enabled: Boolean) = update { it.copy(animatedBorders = enabled) }
+    fun setEmbossedEffects(enabled: Boolean) = update { it.copy(embossedEffects = enabled) }
+    fun setPointerHoverEffects(enabled: Boolean) = update { it.copy(pointerHoverEffects = enabled) }
+    fun setAutoDownloadLanguagePacks(enabled: Boolean) = update { it.copy(autoDownloadLanguagePacks = enabled) }
     fun setAppLanguage(language: AppLanguage) = update { it.copy(appLanguage = language) }
 
     private fun update(transform: (AppUiConfig) -> AppUiConfig) {

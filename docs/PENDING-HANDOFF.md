@@ -1,3 +1,5 @@
+> **Status update (v0.11.2 hardening):** This handoff is historical. The nested-Scaffold item and the backend/sync/reader issues found in the later full-repo review have been addressed in the v0.11.2 changes; see `README.md`, `docs/api-contract.md`, `docs/adr/`, and `docs/releases/v0.11.2-private.md`. Remaining physical-device and optional Phase 8/10 items below still require hardware or product decisions.
+
 # ZeusReader — Pending Work & Claude Code Handoff
 
 > **Created:** 2026-11-25  

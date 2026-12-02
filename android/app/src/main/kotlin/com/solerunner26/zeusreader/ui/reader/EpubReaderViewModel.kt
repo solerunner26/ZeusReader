@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -180,11 +181,16 @@ class EpubReaderViewModel @Inject constructor(
         val active = session ?: return
         if (i < 0 || i >= chapterCount() || _textChapters.value.containsKey(i) || !loadingChapters.add(i)) return
         viewModelScope.launch {
-            val href = chapterHref(i)
-            val paragraphs = toParagraphs(active.extractSectionPlainText(href))
-            val title = (_uiState.value as? EpubReaderUiState.Ready)?.tocItems
-                ?.firstOrNull { it.href.substringBefore('#') == href?.substringBefore('#') }?.title ?: "Chapter ${i + 1}"
-            _textChapters.value = _textChapters.value + (i to TextChapter(i, title, paragraphs.ifEmpty { listOf(" ") }))
+            try {
+                val href = chapterHref(i)
+                val paragraphs = toParagraphs(active.extractSectionPlainText(href))
+                val title = (_uiState.value as? EpubReaderUiState.Ready)?.tocItems
+                    ?.firstOrNull { it.href.substringBefore('#') == href?.substringBefore('#') }?.title ?: "Chapter ${i + 1}"
+                _textChapters.value = _textChapters.value + (i to TextChapter(i, title, paragraphs.ifEmpty { listOf(" ") }))
+            } finally {
+                // Allow retry after a failed/interrupted load.
+                loadingChapters.remove(i)
+            }
         }
     }
 
@@ -214,8 +220,14 @@ class EpubReaderViewModel @Inject constructor(
         _textQuery.value = query
         val c = chapterIndexOf(locator.href.toString())
         requestChapter(c)
-        val para = _textChapters.value[c]?.paragraphs?.indexOfFirst { it.contains(query, ignoreCase = true) }?.coerceAtLeast(0) ?: 0
-        _textJumps.tryEmit(TextPos(c, para))
+        viewModelScope.launch {
+            // Wait for the target chapter instead of reading a usually-empty
+            // map synchronously and always landing on paragraph 0.
+            val chapters = _textChapters.first { map: Map<Int, TextChapter> -> c in map }
+            val chapter = chapters.getValue(c)
+            val para = chapter.paragraphs.indexOfFirst { it.contains(query, ignoreCase = true) }.coerceAtLeast(0)
+            _textJumps.tryEmit(TextPos(c, para))
+        }
     }
 
     fun clearTextQuery() { _textQuery.value = "" }
@@ -324,7 +336,8 @@ class EpubReaderViewModel @Inject constructor(
     private val _translatedDisplayMode = MutableStateFlow(TranslatedDisplayMode.TRANSLATION_ONLY)
     val translatedDisplayMode: StateFlow<TranslatedDisplayMode> = _translatedDisplayMode.asStateFlow()
 
-    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.PREFER_PRIVATE_SERVER)
+    // Privacy default: book text stays on-device unless the user opts into the server engine.
+    private val _translationEnginePreference = MutableStateFlow(TranslationEnginePreference.ON_DEVICE_MLKIT)
     val translationEnginePreference: StateFlow<TranslationEnginePreference> = _translationEnginePreference.asStateFlow()
 
     private val _translatedPassage = MutableStateFlow<TranslatedPassageResult?>(null)
@@ -510,15 +523,24 @@ class EpubReaderViewModel @Inject constructor(
     var lastSearchQuery: String = ""
         private set
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+
     fun search(query: String) {
         val active = session ?: return
         lastSearchQuery = query.trim()
-        viewModelScope.launch {
+        searchJob?.cancel()
+        if (lastSearchQuery.isBlank()) {
+            _searchResults.value = emptyList()
+            _isSearching.value = false
+            return
+        }
+        searchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(300)
             _isSearching.value = true
             try {
-                _searchResults.value = active.search(query)
+                _searchResults.value = active.search(lastSearchQuery)
             } finally {
-                _isSearching.value = false
+                if (searchJob == coroutineContext[kotlinx.coroutines.Job]) _isSearching.value = false
             }
         }
     }

@@ -25,7 +25,10 @@ data class AppUpdateInfo(
     val releaseNotes: String,
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
-    val publishedAt: String
+    val publishedAt: String,
+    /** SHA-256 published beside the APK (GitHub asset digest or .sha256 asset). */
+    val expectedSha256: String? = null,
+    val checksumDownloadUrl: String? = null
 )
 
 /**
@@ -60,6 +63,17 @@ class GitHubAppUpdater @Inject constructor(
         }
     }
 
+    fun shouldAutoCheck(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_CHECK_MS, 0L)
+        return nowMs - last >= AUTO_CHECK_INTERVAL_MS
+    }
+
+    fun recordUpdateCheck(nowMs: Long = System.currentTimeMillis()) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_LAST_CHECK_MS, nowMs).apply()
+    }
+
     suspend fun downloadAndInstallUpdate(
         update: AppUpdateInfo,
         onProgressPercent: (Int) -> Unit = {}
@@ -86,12 +100,13 @@ class GitHubAppUpdater @Inject constructor(
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "ZeusReader/${BuildConfig.VERSION_NAME}")
             }
+            var downloaded = 0L
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
             try {
                 if (conn.responseCode !in 200..299) {
                     error("APK download failed (HTTP ${conn.responseCode})")
                 }
                 val total = conn.contentLengthLong.takeIf { it > 0 } ?: update.apkSizeBytes
-                var downloaded = 0L
                 conn.inputStream.use { input ->
                     FileOutputStream(tempApk).use { output ->
                         val buf = ByteArray(16_384)
@@ -99,6 +114,7 @@ class GitHubAppUpdater @Inject constructor(
                             val read = input.read(buf)
                             if (read <= 0) break
                             output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
                             downloaded += read
                             if (total > 0) {
                                 onProgressPercent(((downloaded * 100L) / total).toInt().coerceIn(0, 100))
@@ -110,10 +126,26 @@ class GitHubAppUpdater @Inject constructor(
                 conn.disconnect()
             }
 
+            if (update.apkSizeBytes > 0 && downloaded != update.apkSizeBytes) {
+                tempApk.delete()
+                error("Downloaded APK size does not match the release metadata")
+            }
+            val expectedSha256 = update.expectedSha256 ?: update.checksumDownloadUrl?.let { fetchChecksum(it) }
+            val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!expectedSha256.isNullOrBlank() && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                tempApk.delete()
+                error("Downloaded APK failed SHA-256 verification")
+            }
+
             if (finalApk.exists()) finalApk.delete()
             if (!tempApk.renameTo(finalApk)) {
                 tempApk.copyTo(finalApk, overwrite = true)
                 tempApk.delete()
+            }
+
+            if (!verifyApkSigner(finalApk)) {
+                finalApk.delete()
+                error("Downloaded APK is not signed with this app's certificate")
             }
 
             val uri = FileProvider.getUriForFile(
@@ -131,7 +163,54 @@ class GitHubAppUpdater @Inject constructor(
         }
     }
 
+    private fun fetchChecksum(url: String): String? = runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("User-Agent", "ZeusReader/${BuildConfig.VERSION_NAME}")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            Regex("[a-fA-F0-9]{64}").find(text)?.value
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    /** The downloaded package must be this app and share a signing certificate with the installed app. */
+    private fun verifyApkSigner(apk: File): Boolean = runCatching {
+        val packageManager = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            android.content.pm.PackageManager.GET_SIGNATURES
+        }
+        val archive = packageManager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return@runCatching false
+        if (archive.packageName != context.packageName) return@runCatching false
+        val installed = packageManager.getPackageInfo(context.packageName, flags)
+        signerCertificateDigests(archive).intersect(signerCertificateDigests(installed)).isNotEmpty()
+    }.getOrDefault(false)
+
+    private fun signerCertificateDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures.orEmpty()
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        return signatures.map { signature ->
+            digest.reset()
+            digest.digest(signature.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
     companion object {
+        private const val PREFS_NAME = "zeus_app_update_checks"
+        private const val KEY_LAST_CHECK_MS = "last_check_ms"
+        private const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
         const val LATEST_RELEASE_API = "https://api.github.com/repos/solerunner26/ZeusReader/releases/latest"
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -139,7 +218,8 @@ class GitHubAppUpdater @Inject constructor(
         private data class GitHubAssetDto(
             val name: String = "",
             val size: Long = 0L,
-            val browser_download_url: String = ""
+            val browser_download_url: String = "",
+            val digest: String? = null
         )
 
         @Serializable
@@ -161,6 +241,11 @@ class GitHubAppUpdater @Inject constructor(
             val apkAsset = rel.assets.firstOrNull {
                 it.name.lowercase().endsWith(".apk") && it.browser_download_url.isNotBlank()
             } ?: return null
+            val checksumAsset = rel.assets.firstOrNull {
+                (it.name.equals("${apkAsset.name}.sha256", ignoreCase = true) ||
+                    it.name.equals("SHA256SUMS", ignoreCase = true)) &&
+                    it.browser_download_url.isNotBlank()
+            }
 
             return AppUpdateInfo(
                 tagName = tag,
@@ -168,7 +253,11 @@ class GitHubAppUpdater @Inject constructor(
                 releaseNotes = rel.body.ifBlank { "Bug fixes and improvements." },
                 apkDownloadUrl = apkAsset.browser_download_url,
                 apkSizeBytes = apkAsset.size,
-                publishedAt = rel.published_at.take(10)
+                publishedAt = rel.published_at.take(10),
+                expectedSha256 = apkAsset.digest
+                    ?.substringAfter("sha256:", missingDelimiterValue = "")
+                    ?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) },
+                checksumDownloadUrl = checksumAsset?.browser_download_url
             )
         }
 

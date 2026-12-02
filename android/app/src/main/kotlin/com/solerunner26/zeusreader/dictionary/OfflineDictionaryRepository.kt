@@ -45,16 +45,34 @@ class OfflineDictionaryRepository @Inject constructor(
     private val translationService: TranslationService
 ) {
 
+    @Volatile
+    private var localDbFile: File? = null
+
+    @Synchronized
     private fun ensureLocalDbFile(): File {
-        val dbFile = File(context.filesDir, "zeus_dictionary_v1.db")
-        if (!dbFile.exists() || dbFile.length() == 0L) {
-            context.assets.open("dictionaries/zeus_dictionary.db").use { input ->
-                FileOutputStream(dbFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
+        localDbFile?.let { existing ->
+            if (existing.exists() && existing.length() > 0L) return existing
         }
-        return dbFile
+        val dbFile = File(context.filesDir, "zeus_dictionary_v1.db")
+        val prefs = context.getSharedPreferences("zeus_dictionary_asset", Context.MODE_PRIVATE)
+        val assetBytes = context.assets.open("dictionaries/zeus_dictionary.db").use { it.readBytes() }
+        val assetSha256 = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(assetBytes)
+            .joinToString("") { "%02x".format(it) }
+        val installedSha256 = prefs.getString("sha256", null)
+        if (!dbFile.exists() || dbFile.length() == 0L || installedSha256 != assetSha256) {
+            // Replace atomically so a newer bundled dictionary reaches existing
+            // installs instead of the first copied file living forever.
+            val tempFile = File(context.filesDir, "zeus_dictionary_v1.db.tmp")
+            FileOutputStream(tempFile).use { output -> output.write(assetBytes) }
+            if (dbFile.exists()) dbFile.delete()
+            if (!tempFile.renameTo(dbFile)) {
+                tempFile.copyTo(dbFile, overwrite = true)
+                tempFile.delete()
+            }
+            prefs.edit().putString("sha256", assetSha256).apply()
+        }
+        return dbFile.also { localDbFile = it }
     }
 
     suspend fun lookup(rawWord: String, allowMlKitFallback: Boolean = true): DictionaryLookupResult =

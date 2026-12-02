@@ -15,8 +15,8 @@ android {
         applicationId = "com.solerunner26.zeusreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.11.1-private"
+        versionCode = 14
+        versionName = "0.11.2-private"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -30,6 +30,10 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 
     buildTypes {
@@ -54,7 +58,9 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
+        // CI runs lint separately and uploads the report; release packaging is
+        // not blocked by pre-existing warnings while errors are triaged.
         abortOnError = false
     }
 

@@ -1,5 +1,7 @@
 package com.solerunner26.zeusreader.reader.epub
 
+import com.solerunner26.zeusreader.reader.html.HtmlSandboxPolicy
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -7,39 +9,42 @@ import org.junit.Test
 class EpubActiveContentSanitizerTest {
 
     @Test
-    fun stripsPublicationScriptsEventHandlersAndJavascriptUrisWhileKeepingContent() {
-        val dirtyXhtml = """
-            <html xmlns="http://www.w3.org/1999/xhtml">
-            <head>
-              <script src="malicious.js"></script>
-              <script>alert('xss')</script>
-            </head>
-            <body onload="stealCookies()">
-              <p onclick="track()">Capillary action draws water upward.</p>
-              <a href="javascript:evil()">Bad link</a>
-              <iframe src="https://evil.example/track"></iframe>
-              <img src="images/fig4_2.png" alt="Diagram"/>
-            </body>
-            </html>
+    fun `strips scripts handlers forms and dangerous URI schemes`() {
+        val dirty = """
+            <html><head><meta http-equiv="refresh" content="0;url=https://evil.example"></head>
+            <body onload="steal()">
+              <script>alert(1)</script>
+              <a href="java&#115;cript:alert(1)">bad</a>
+              <a href='JaVaScRiPt:alert(2)'>bad2</a>
+              <form action="https://evil.example"><button formaction="javascript:alert(3)">go</button></form>
+              <iframe srcdoc="<script>alert(4)</script>"></iframe>
+              <img src="cover.jpg" onerror="alert(5)">
+              <a href="chapter2.xhtml">safe</a>
+            </body></html>
         """.trimIndent()
-
-        val cleaned = EpubActiveContentSanitizer.sanitizeXhtml(dirtyXhtml)
-        assertFalse(cleaned.contains("<script", ignoreCase = true))
-        assertFalse(cleaned.contains("alert(", ignoreCase = true))
-        assertFalse(cleaned.contains("onload=", ignoreCase = true))
-        assertFalse(cleaned.contains("onclick=", ignoreCase = true))
-        assertFalse(cleaned.contains("javascript:", ignoreCase = true))
-        assertFalse(cleaned.contains("<iframe", ignoreCase = true))
-        assertTrue(cleaned.contains("Capillary action draws water upward."))
-        assertTrue(cleaned.contains("images/fig4_2.png"))
+        val clean = EpubActiveContentSanitizer.sanitizeXhtml(dirty)
+        assertFalse(clean.contains("<script", ignoreCase = true))
+        assertFalse(clean.contains("onload", ignoreCase = true))
+        assertFalse(clean.contains("onerror", ignoreCase = true))
+        assertFalse(clean.contains("javascript:", ignoreCase = true))
+        assertFalse(clean.contains("srcdoc", ignoreCase = true))
+        assertFalse(clean.contains("<form", ignoreCase = true))
+        assertTrue(clean.contains("chapter2.xhtml"))
+        assertTrue(clean.contains("cover.jpg"))
     }
 
     @Test
-    fun blocksJavascriptResourceHrefsAndMimeTypes() {
-        assertTrue(EpubActiveContentSanitizer.shouldBlockPublicationResource("OEBPS/js/book.js"))
-        assertTrue(EpubActiveContentSanitizer.shouldBlockPublicationResource("OEBPS/app.mjs"))
-        assertTrue(EpubActiveContentSanitizer.shouldBlockPublicationResource("OEBPS/x", "application/javascript"))
-        assertFalse(EpubActiveContentSanitizer.shouldBlockPublicationResource("OEBPS/ch1.xhtml", "application/xhtml+xml"))
-        assertFalse(EpubActiveContentSanitizer.shouldBlockPublicationResource("OEBPS/style.css", "text/css"))
+    fun `blocks script resources with query strings`() {
+        assertTrue(EpubActiveContentSanitizer.shouldBlockPublicationResource("js/app.js?version=1"))
+        assertTrue(EpubActiveContentSanitizer.shouldBlockPublicationResource("app.mjs#hash"))
+        assertFalse(EpubActiveContentSanitizer.shouldBlockPublicationResource("images/cover.jpg"))
+    }
+
+    @Test
+    fun `extracts body from a complete html document`() {
+        val body = HtmlSandboxPolicy.extractBodyContent(
+            "<!doctype html><html><head><title>T</title></head><body><p>Hello</p></body></html>"
+        )
+        assertEquals("<p>Hello</p>", body)
     }
 }

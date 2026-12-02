@@ -23,8 +23,10 @@ import java.io.File
 import javax.inject.Inject
 
 data class OnlineAcquisitionUiState(
-    val serverUrl: String = "https://zeusreader-relay.jaldip-sac.workers.dev",
-    val pairingToken: String = "zeus-dev-pairing-token",
+    // No server or token is baked into the app: the user pairs their own
+    // relay/server (QR payload or manual entry) before anything is contacted.
+    val serverUrl: String = "",
+    val pairingToken: String = "",
     val isConnected: Boolean? = null,
     val slumStatus: SlumStatusDto? = null,
     val query: String = "",
@@ -53,16 +55,18 @@ class OnlineAcquisitionViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(
         OnlineAcquisitionUiState(
-            serverUrl = prefs.getString("server_url", "https://zeusreader-relay.jaldip-sac.workers.dev")
-                ?: "https://zeusreader-relay.jaldip-sac.workers.dev",
-            pairingToken = prefs.getString("pairing_token", "zeus-dev-pairing-token")
-                ?: "zeus-dev-pairing-token"
+            serverUrl = prefs.getString("server_url", "") ?: "",
+            // The legacy public dev token is treated as "not paired".
+            pairingToken = (prefs.getString("pairing_token", "") ?: "")
+                .takeUnless { it == LEGACY_PUBLIC_TOKEN } ?: ""
         )
     )
     val uiState: StateFlow<OnlineAcquisitionUiState> = _uiState.asStateFlow()
 
     init {
-        checkServerAndLoad()
+        if (_uiState.value.serverUrl.isNotBlank() && _uiState.value.pairingToken.isNotBlank()) {
+            checkServerAndLoad()
+        }
     }
 
     fun updateServerConfig(url: String, token: String) {
@@ -140,7 +144,17 @@ class OnlineAcquisitionViewModel @Inject constructor(
                     format = result.format,
                     download_url = result.download_url
                 )
-            ).onSuccess { job ->
+            ).onSuccess { initialJob ->
+                // The server downloads in the background now; poll until the
+                // job reaches a terminal state instead of assuming it is done.
+                var job = initialJob
+                val deadline = System.currentTimeMillis() + 5 * 60_000L
+                while (job.state !in TERMINAL_JOB_STATES && System.currentTimeMillis() < deadline) {
+                    kotlinx.coroutines.delay(2_000L)
+                    job = serverClient.getTransfer(state.serverUrl, state.pairingToken, job.job_id)
+                        .getOrElse { job.copy(state = "Failed", error_message = it.message) }
+                    replaceTransfer(job)
+                }
                 timerJob.cancel()
                 _uiState.update { s ->
                     val updated = (listOf(job) + s.transfers.filterNot { it.job_id == job.job_id })
@@ -244,7 +258,12 @@ class OnlineAcquisitionViewModel @Inject constructor(
         viewModelScope.launch {
             val safeTitle = job.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { job.job_id }
             val ext = job.format.lowercase().ifBlank { "epub" }
-            val destFile = File(File(context.filesDir, "downloads"), "$safeTitle.$ext")
+            val downloadsDir = File(context.filesDir, "downloads")
+            var destFile = File(downloadsDir, "$safeTitle.$ext")
+            if (destFile.exists()) {
+                // Two books can share a title; never overwrite the earlier file.
+                destFile = File(downloadsDir, "$safeTitle-${job.job_id.take(8)}.$ext")
+            }
             val timerJob = startElapsedTimer("Downloading '${job.title}' to phone…")
             _uiState.update { it.copy(activeProgressPercent = 0, statusMessage = null) }
             serverClient.downloadTransferFile(
@@ -307,3 +326,8 @@ class OnlineAcquisitionViewModel @Inject constructor(
         }
     }
 }
+
+private val TERMINAL_JOB_STATES = setOf("ReadyOnServer", "Failed", "NeedsBrowser", "Cancelled")
+
+/** Public default that shipped in older builds; never a valid credential. */
+private const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"
