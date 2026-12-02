@@ -7,8 +7,8 @@ import androidx.datastore.core.Serializer
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
 import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
+import okio.BufferedSink
+import okio.BufferedSource
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -21,9 +21,9 @@ internal object MultiProcessPreferences {
 
     private val preferencesSerializer = object : Serializer<Preferences> {
         override val defaultValue: Preferences = PreferencesSerializer.defaultValue
-        override suspend fun readFrom(input: InputStream): Preferences =
+        override suspend fun readFrom(input: BufferedSource): Preferences =
             PreferencesSerializer.readFrom(input)
-        override suspend fun writeTo(t: Preferences, output: OutputStream) =
+        override suspend fun writeTo(t: Preferences, output: BufferedSink) =
             PreferencesSerializer.writeTo(t, output)
     }
 
