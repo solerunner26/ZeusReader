@@ -181,6 +181,7 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(libs.hilt.android.testing)
+    androidTestImplementation(libs.androidx.room.testing)
 }
 
 // Sunset UI lock-in: token guard + contrast tests + Roborazzi matrix (render + touch-target checks).
