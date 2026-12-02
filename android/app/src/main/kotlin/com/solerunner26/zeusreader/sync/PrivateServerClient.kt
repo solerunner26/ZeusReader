@@ -27,13 +27,25 @@ data class SyncRecordDto(
 @Serializable
 data class SyncRequestDto(
     val since_ms: Long = 0L,
-    val records: List<SyncRecordDto> = emptyList()
+    val records: List<SyncRecordDto> = emptyList(),
+    val limit: Int = 500
+)
+
+@Serializable
+data class SyncConflictDto(
+    val record_type: String = "",
+    val record_id: String = "",
+    val server_version: Int = 0,
+    val client_base_version: Int = 0
 )
 
 @Serializable
 data class SyncResponseDto(
     val server_time_ms: Long = 0L,
-    val records: List<SyncRecordDto> = emptyList()
+    val records: List<SyncRecordDto> = emptyList(),
+    val conflicts: List<SyncConflictDto> = emptyList(),
+    val warnings: List<String> = emptyList(),
+    val next_since_ms: Long? = null
 )
 
 @Serializable
@@ -83,7 +95,9 @@ data class OnlineSearchResultDto(
     val format: String,
     val byte_size: Long? = null,
     val download_url: String,
-    val idempotency_key: String
+    // The Python server originally omitted this field; default keeps both
+    // backends parseable (the server now sends it too — see docs/api-contract.md).
+    val idempotency_key: String = ""
 )
 
 @Serializable
@@ -127,7 +141,7 @@ class PrivateServerClient @Inject constructor() {
 
     suspend fun checkHealth(baseUrl: String, token: String): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = openConnection("$baseUrl/health", "GET", token)
+            val conn = openConnection("${baseUrl.trimEnd('/')}/health", "GET", token)
             try {
                 conn.responseCode in 200..299
             } finally {
@@ -224,6 +238,21 @@ class PrivateServerClient @Inject constructor() {
             }
         }
 
+    suspend fun getTransfer(baseUrl: String, token: String, jobId: String): Result<TransferJobDto> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = openConnection("${baseUrl.trimEnd('/')}/v1/transfers/$jobId", "GET", token)
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) error("Get transfer failed with HTTP $code")
+                    val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                    json.decodeFromString(TransferJobDto.serializer(), body)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+
     suspend fun listTransfers(baseUrl: String, token: String): Result<List<TransferJobDto>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -256,7 +285,7 @@ class PrivateServerClient @Inject constructor() {
         runCatching {
             destFile.parentFile?.mkdirs()
             val tempFile = java.io.File(destFile.parentFile, "${destFile.name}.tmp")
-            val conn = openConnection("${baseUrl.trimEnd('/')}/v1/transfers/$jobId/file", "GET", token)
+            val conn = openConnection("${baseUrl.trimEnd('/')}/v1/transfers/$jobId/file", "GET", token, readTimeoutMs = 120_000)
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) error("Download failed with HTTP $code")
@@ -289,6 +318,9 @@ class PrivateServerClient @Inject constructor() {
                     tempFile.delete()
                 }
                 destFile
+            } catch (t: Throwable) {
+                tempFile.delete()
+                throw t
             } finally {
                 conn.disconnect()
             }
@@ -312,11 +344,16 @@ class PrivateServerClient @Inject constructor() {
             }
         }
 
-    private fun openConnection(url: String, method: String, token: String): HttpURLConnection {
+    private fun openConnection(
+        url: String,
+        method: String,
+        token: String,
+        readTimeoutMs: Int = 30_000
+    ): HttpURLConnection {
         val conn = (URL(url.trimEnd('/')).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 5_000
-            readTimeout = 10_000
+            connectTimeout = 10_000
+            readTimeout = readTimeoutMs
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Content-Type", "application/json")
         }

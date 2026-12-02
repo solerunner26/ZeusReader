@@ -25,6 +25,9 @@ object TiffGuard {
             )
         }
         val pages = countPages(file)
+        if (pages == -1) {
+            return TiffGuardResult.Rejected("TIFF rejected: BigTIFF files are not supported.")
+        }
         if (pages <= 0) {
             return TiffGuardResult.Rejected("TIFF rejected: unreadable IFD structure.")
         }
@@ -49,12 +52,15 @@ object TiffGuard {
                 else -> return@use 0
             }
             val magic = readUInt16(raf, littleEndian)
+            if (magic == 43) return@use -1 // BigTIFF: not supported by the classic-IFD walker
             if (magic != 42) return@use 0 // standard TIFF 42
 
             var ifdOffset = readUInt32(raf, littleEndian)
             var count = 0
             val visited = hashSetOf<Long>()
-            while (ifdOffset in 8L until len && visited.add(ifdOffset) && count < 10_000) {
+            // visited guards IFD loops; stop as soon as the page limit is
+            // exceeded instead of walking a hostile 10k-IFD chain to the end.
+            while (ifdOffset in 8L until len && visited.add(ifdOffset) && count <= MAX_TIFF_PAGES) {
                 raf.seek(ifdOffset)
                 if (ifdOffset + 2L > len) break
                 val entryCount = readUInt16(raf, littleEndian)

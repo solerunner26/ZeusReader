@@ -59,20 +59,26 @@ class LibraryImporter @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val libraryDao: LibraryDao
 ) {
-    private val originalsDir: File
-        get() = File(context.filesDir, "library_originals").apply { mkdirs() }
+    // Created once, not on every access (the old getter ran mkdirs() per file).
+    private val originalsDir: File by lazy {
+        File(context.filesDir, "library_originals").apply { mkdirs() }
+    }
 
     suspend fun importUris(
         uris: List<Uri>,
         origin: String = "picker",
         imageBookTitleOverride: String? = null
     ): ImportBatchReport {
-        val sources = uris.map { uri ->
-            ImportSource(
-                displayName = resolveDisplayName(context.contentResolver, uri),
-                origin = origin,
-                openStream = { context.contentResolver.openInputStream(uri) }
-            )
+        // resolveDisplayName() queries the ContentResolver: keep it off the
+        // caller's (often main) thread.
+        val sources = withContext(Dispatchers.IO) {
+            uris.map { uri ->
+                ImportSource(
+                    displayName = resolveDisplayName(context.contentResolver, uri),
+                    origin = origin,
+                    openStream = { context.contentResolver.openInputStream(uri) }
+                )
+            }
         }
         return importSources(sources, imageBookTitleOverride = imageBookTitleOverride)
     }
@@ -82,6 +88,13 @@ class LibraryImporter @Inject constructor(
         imageBookTitleOverride: String? = null
     ): ImportBatchReport = withContext(Dispatchers.IO) {
         if (sources.isEmpty()) return@withContext ImportBatchReport()
+
+        // Clean up orphaned partial downloads from crashed/killed imports.
+        runCatching {
+            val staleBefore = System.currentTimeMillis() - 60L * 60L * 1000L
+            originalsDir.listFiles { f -> f.extension == "part" && f.lastModified() < staleBefore }
+                ?.forEach { it.delete() }
+        }
 
         val importedBooks = mutableListOf<ImportedBookInfo>()
         val duplicates = mutableListOf<DuplicateImportInfo>()
@@ -190,6 +203,8 @@ class LibraryImporter @Inject constructor(
                     }
                 }
             } catch (t: Throwable) {
+                // Never swallow cancellation: a cancelled import must stop.
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 partFile.delete()
                 rejected.add(
                     RejectedImportInfo(
@@ -209,7 +224,11 @@ class LibraryImporter @Inject constructor(
                 ?: if (pendingImages.size == 1) {
                     cleanTitleFromFilename(pendingImages.first().displayName)
                 } else {
-                    "${cleanTitleFromFilename(pendingImages.first().displayName)} (${pendingImages.size} pages)"
+                    val nat = naturalFileNameComparator()
+                    val firstName = pendingImages.minWithOrNull { a, b ->
+                        nat.compare(a.displayName, b.displayName)
+                    }?.displayName ?: pendingImages.first().displayName
+                    "${cleanTitleFromFilename(firstName)} (${pendingImages.size} pages)"
                 }
 
             // Unknown author/language/year stay blank per GEMINI.md §2.3
@@ -229,8 +248,14 @@ class LibraryImporter @Inject constructor(
                 )
             )
 
+            // Pages follow the files' natural order (page2 before page10),
+            // not the order the picker happened to return the URIs in.
+            val natural = naturalFileNameComparator()
+            val orderedImages = pendingImages.sortedWith { a, b ->
+                natural.compare(a.displayName, b.displayName)
+            }
             val pageEntities = mutableListOf<ImageBookPageEntity>()
-            pendingImages.forEachIndexed { index, img ->
+            orderedImages.forEachIndexed { index, img ->
                 val finalFile = commitImmutableFile(img.tempFile, img.sha256, img.format.extension)
                 val assetId = UUID.randomUUID().toString()
                 libraryDao.insertFileAsset(
@@ -342,7 +367,10 @@ class LibraryImporter @Inject constructor(
     }
 
     private fun cleanTitleFromFilename(fileName: String): String =
-        fileName.substringBeforeLast('.').ifBlank { "Untitled" }.replace('_', ' ').trim()
+        fileName.substringBeforeLast('.').ifBlank { "Untitled" }
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     private fun resolveDisplayName(resolver: ContentResolver, uri: Uri): String {
         if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
@@ -359,3 +387,26 @@ class LibraryImporter @Inject constructor(
         return uri.lastPathSegment?.substringAfterLast('/') ?: "document"
     }
 }
+
+/**
+ * Natural file-name ordering: embedded numbers compare numerically
+ * ("page2.jpg" < "page10.jpg"), everything else case-insensitively.
+ */
+internal fun naturalFileNameComparator(): Comparator<String> = Comparator { a, b ->
+    val chunksA = NATURAL_CHUNK_REGEX.findAll(a.lowercase()).map { it.value }.toList()
+    val chunksB = NATURAL_CHUNK_REGEX.findAll(b.lowercase()).map { it.value }.toList()
+    var result = 0
+    val n = minOf(chunksA.size, chunksB.size)
+    var i = 0
+    while (i < n && result == 0) {
+        val x = chunksA[i]
+        val y = chunksB[i]
+        val xn = x.toLongOrNull()
+        val yn = y.toLongOrNull()
+        result = if (xn != null && yn != null) xn.compareTo(yn) else x.compareTo(y)
+        i++
+    }
+    if (result != 0) result else chunksA.size.compareTo(chunksB.size)
+}
+
+private val NATURAL_CHUNK_REGEX = Regex("\\d+|\\D+")

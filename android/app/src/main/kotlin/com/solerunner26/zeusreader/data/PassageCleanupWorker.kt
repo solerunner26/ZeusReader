@@ -1,47 +1,36 @@
 package com.solerunner26.zeusreader.data
 
 import android.content.Context
+import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.solerunner26.zeusreader.data.local.ZeusReaderDatabase
-import androidx.room.Room
+import com.solerunner26.zeusreader.data.local.PassageDao
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
 import java.util.concurrent.TimeUnit
 
 /**
  * Periodically hard-deletes soft-deleted passages and folders older than 30 days.
+ *
+ * Uses the Hilt-provided singleton [PassageDao] (the app's one database, with
+ * all migrations). The previous implementation built its own Room instance,
+ * omitted MIGRATION_8_9, and — because schedule() was never called — never ran.
  */
-class PassageCleanupWorker(
-    appContext: Context,
-    params: WorkerParameters
+@HiltWorker
+class PassageCleanupWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val passageDao: PassageDao
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val db = Room.databaseBuilder(
-            applicationContext,
-            ZeusReaderDatabase::class.java,
-            "zeusreader.db"
-        )
-            .addMigrations(
-                ZeusReaderDatabase.MIGRATION_1_2,
-                ZeusReaderDatabase.MIGRATION_2_3,
-                ZeusReaderDatabase.MIGRATION_3_4,
-                ZeusReaderDatabase.MIGRATION_4_5,
-                ZeusReaderDatabase.MIGRATION_5_6,
-                ZeusReaderDatabase.MIGRATION_6_7,
-                ZeusReaderDatabase.MIGRATION_7_8
-            )
-            .build()
-        return try {
-            val cutoff = System.currentTimeMillis() - RETENTION_MS
-            db.passageDao().hardDeleteExpiredPassages(cutoff)
-            db.passageDao().hardDeleteExpiredFolders(cutoff)
-            Result.success()
-        } finally {
-            db.close()
-        }
+        val cutoff = System.currentTimeMillis() - RETENTION_MS
+        passageDao.hardDeleteExpiredPassages(cutoff)
+        passageDao.hardDeleteExpiredFolders(cutoff)
+        return Result.success()
     }
 
     companion object {

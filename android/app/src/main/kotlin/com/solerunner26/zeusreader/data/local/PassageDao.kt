@@ -80,6 +80,17 @@ interface PassageDao {
     )
     suspend fun searchActivePassages(ftsQuery: String): List<PassageEntity>
 
+    // Sync needs tombstones too: a soft-delete that is never uploaded would
+    // resurrect from the server on the next pull.
+    @Query("SELECT * FROM passage_folders ORDER BY sort_order ASC, created_at ASC")
+    fun observeAllFoldersIncludingDeleted(): Flow<List<PassageFolderEntity>>
+
+    @Query("SELECT * FROM passages ORDER BY updated_at DESC")
+    fun observeAllPassagesIncludingDeleted(): Flow<List<PassageEntity>>
+
+    @Query("DELETE FROM passage_tags WHERE passage_id = :passageId AND tag = :tag")
+    suspend fun deleteTag(passageId: String, tag: String)
+
     @Query("DELETE FROM passages WHERE deleted_at IS NOT NULL AND deleted_at < :cutoffEpochMs")
     suspend fun hardDeleteExpiredPassages(cutoffEpochMs: Long): Int
 

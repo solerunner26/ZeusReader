@@ -15,7 +15,8 @@ import javax.inject.Singleton
 @Serializable
 data class BackupManifest(
     val mode: String,
-    val schemaVersion: Int = 8,
+    // Room schema is v9 (ZeusReaderDatabase.version); keep the manifest honest.
+    val schemaVersion: Int = 9,
     val passageFolderCount: Int,
     val passageCount: Int,
     val passageTagCount: Int,
@@ -67,14 +68,22 @@ data class PassageTagDto(
 @Singleton
 class SyncAndBackupRepository @Inject constructor(
     private val passageDao: PassageDao,
-    private val serverClient: PrivateServerClient
+    private val serverClient: PrivateServerClient,
+    // Optional so plain unit tests can construct the repository without Android;
+    // Hilt always provides it in the app. Without it, sync still works but
+    // versions/cursor are not persisted between runs.
+    private val syncState: SyncStateStore? = null
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    suspend fun buildPassageSyncRecords(): List<SyncRecordDto> {
-        val folders = passageDao.observeActiveFolders().first()
-        val passages = passageDao.observeActivePassages().first()
+    suspend fun buildPassageSyncRecords(baseUrl: String = ""): List<SyncRecordDto> {
+        val folders = passageDao.observeAllFoldersIncludingDeleted().first()
+        val passages = passageDao.observeAllPassagesIncludingDeleted().first()
         val tags = passageDao.observeAllTags().first()
+        val passageUpdatedAt = passages.associate { it.id to it.updatedAt }
+
+        fun baseVersion(type: String, id: String): Int =
+            if (baseUrl.isBlank()) 0 else syncState?.versionFor(baseUrl, type, id) ?: 0
 
         val out = mutableListOf<SyncRecordDto>()
         folders.forEach { f ->
@@ -85,6 +94,7 @@ class SyncAndBackupRepository @Inject constructor(
                     PassageFolderDto.serializer(),
                     PassageFolderDto(f.id, f.name, f.sortOrder, f.createdAt, f.updatedAt, f.deletedAt)
                 ),
+                base_version = baseVersion("PassageFolder", f.id),
                 updated_at_ms = f.updatedAt,
                 deleted_at_ms = f.deletedAt
             )
@@ -102,25 +112,88 @@ class SyncAndBackupRepository @Inject constructor(
                         p.createdAt, p.updatedAt, p.deletedAt, p.shareCount
                     )
                 ),
+                base_version = baseVersion("Passage", p.id),
                 updated_at_ms = p.updatedAt,
                 deleted_at_ms = p.deletedAt
             )
         }
         tags.forEach { t ->
+            val recordId = "${t.passageId}::${t.tag}"
             out += SyncRecordDto(
                 record_type = "PassageTag",
-                record_id = "${t.passageId}::${t.tag}",
+                record_id = recordId,
                 payload_json = json.encodeToString(PassageTagDto.serializer(), PassageTagDto(t.passageId, t.tag)),
-                updated_at_ms = System.currentTimeMillis()
+                base_version = baseVersion("PassageTag", recordId),
+                // Tags have no timestamp column; borrow the passage's updated_at
+                // instead of "now", which made every tag win every sync.
+                updated_at_ms = passageUpdatedAt[t.passageId] ?: 0L
             )
         }
         return out
     }
 
+    /**
+     * Two-way sync: uploads local records with their stored base_versions,
+     * applies everything the server returns (including tombstones and other
+     * devices' edits), persists the new versions/cursor, and returns how many
+     * server records were applied. Conflicts reported by the server keep the
+     * server copy locally (client copy stays unsynced for a later resolution UI).
+     */
     suspend fun syncWithServer(baseUrl: String, token: String, sinceMs: Long = 0L): Result<Int> {
-        val local = buildPassageSyncRecords()
-        return serverClient.sync(baseUrl, token, SyncRequestDto(since_ms = sinceMs, records = local))
-            .map { resp -> resp.records.size }
+        val local = buildPassageSyncRecords(baseUrl)
+        var since = if (sinceMs != 0L) sinceMs else syncState?.sinceMs(baseUrl) ?: 0L
+        var applied = 0
+        var firstPage = true
+        while (true) {
+            val request = SyncRequestDto(
+                since_ms = since,
+                records = if (firstPage) local else emptyList()
+            )
+            val response = serverClient.sync(baseUrl, token, request).getOrElse { return Result.failure(it) }
+            firstPage = false
+            for (record in response.records) {
+                applyServerRecord(record)
+                syncState?.setVersion(baseUrl, record.record_type, record.record_id, record.version)
+                applied++
+            }
+            val next = response.next_since_ms ?: break
+            if (next <= since) break
+            since = next
+        }
+        syncState?.setSinceMs(baseUrl, since)
+        return Result.success(applied)
+    }
+
+    /** Applies one server record locally; tombstones soft/hard-delete via the payload's deleted_at. */
+    suspend fun applyServerRecord(record: SyncRecordDto) {
+        runCatching {
+            when (record.record_type) {
+                "PassageFolder" -> {
+                    val f = json.decodeFromString(PassageFolderDto.serializer(), record.payload_json)
+                    passageDao.upsertFolder(
+                        PassageFolderEntity(f.id, f.name, f.sortOrder, f.createdAt, f.updatedAt, f.deletedAt ?: record.deleted_at_ms)
+                    )
+                }
+                "Passage" -> {
+                    val p = json.decodeFromString(PassageDto.serializer(), record.payload_json)
+                    passageDao.upsertPassage(
+                        PassageEntity(
+                            p.id, p.bookId, p.editionId, p.folderId, p.text, p.originalText,
+                            p.locatorJson, p.pageLabel, p.chapterTitle, p.language, p.note,
+                            p.createdAt, p.updatedAt, p.deletedAt ?: record.deleted_at_ms, p.shareCount
+                        )
+                    )
+                }
+                "PassageTag" -> {
+                    val t = json.decodeFromString(PassageTagDto.serializer(), record.payload_json)
+                    if (record.deleted_at_ms != null) {
+                        passageDao.deleteTag(t.passageId, t.tag)
+                    } else {
+                        passageDao.insertTags(listOf(PassageTagEntity(t.passageId, t.tag)))
+                    }
+                }
+            }
+        }
     }
 
     suspend fun exportBackupBundle(mode: String = "data_only"): Pair<BackupManifest, ByteArray> {

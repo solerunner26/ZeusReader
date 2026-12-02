@@ -17,6 +17,8 @@ class ZeusReaderApplication : Application(), Configuration.Provider {
         // ML Kit starts itself through a content provider, which Android only runs in the main process.
         // The reader lives in ":reader", so without this every translation from the reader failed.
         runCatching { com.google.mlkit.common.sdkinternal.MlKitContext.initializeIfNeeded(this) }
+        // Actually schedule the 30-day passage cleanup (it was never enqueued).
+        runCatching { com.solerunner26.zeusreader.data.PassageCleanupWorker.schedule(this) }
     }
 
     override val workManagerConfiguration: Configuration

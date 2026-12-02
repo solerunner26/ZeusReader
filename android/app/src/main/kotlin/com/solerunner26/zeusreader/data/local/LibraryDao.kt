@@ -100,7 +100,8 @@ interface LibraryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWork(work: WorkEntity)
 
-    @Query("UPDATE works SET authors = COALESCE(NULLIF(:authors, ''), authors), category = :category WHERE id = :workId")
+    // A blank (or fallback "General") category must never overwrite a real one.
+    @Query("UPDATE works SET authors = COALESCE(NULLIF(:authors, ''), authors), category = CASE WHEN :category = '' OR :category = 'General' THEN category ELSE :category END WHERE id = :workId")
     suspend fun updateWorkMetadata(workId: String, authors: String?, category: String)
 
     @Query("UPDATE editions SET cover_path = :coverPath WHERE id = :editionId")

@@ -73,20 +73,60 @@ class WatchedFolderManager @Inject constructor(
     }
 
     suspend fun removeFolder(folderId: String) {
+        val folder = libraryDao.getWatchedFolders().firstOrNull { it.id == folderId }
         libraryDao.deleteWatchedFolder(folderId)
+        // Release the persisted read permission, or the app keeps access to a
+        // folder the user explicitly removed.
+        if (folder != null) {
+            runCatching {
+                context.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(folder.treeUri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
     }
 
-    suspend fun scanAllFolders(): ImportBatchReport {
+    suspend fun scanAllFolders(): ImportBatchReport = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val folders = libraryDao.getWatchedFolders()
         val allBooks = mutableListOf<ImportedBookInfo>()
         val allDuplicates = mutableListOf<DuplicateImportInfo>()
         val allRejected = mutableListOf<RejectedImportInfo>()
 
+        // Fingerprints of files already imported from watched folders, so the
+        // 30-minute rescan does not re-copy and re-hash the whole folder.
+        val seenPrefs = context.getSharedPreferences("zeus_watched_seen", Context.MODE_PRIVATE)
+        val supportedExt = setOf(
+            "epub", "pdf", "mobi", "azw", "azw3", "kf8", "txt", "html", "htm",
+            "cbz", "cbr", "doc", "docx", "jpg", "jpeg", "png", "webp", "gif", "tif", "tiff"
+        )
+
         for (folder in folders) {
             val uri = Uri.parse(folder.treeUri)
             val tree = DocumentFile.fromTreeUri(context, uri) ?: continue
-            val candidateFiles = tree.listFiles()
-                .filter { it.isFile && !it.name.isNullOrBlank() }
+            // Walk subfolders (bounded) instead of only the top level.
+            val allFiles = mutableListOf<DocumentFile>()
+            val stack = ArrayDeque<Pair<DocumentFile, Int>>()
+            stack.add(tree to 0)
+            while (stack.isNotEmpty()) {
+                val (dir, depth) = stack.removeLast()
+                for (child in dir.listFiles()) {
+                    if (child.isDirectory) {
+                        if (depth < 3) stack.add(child to depth + 1)
+                    } else if (child.isFile && !child.name.isNullOrBlank()) {
+                        allFiles.add(child)
+                    }
+                }
+            }
+            val candidateFiles = allFiles
+                .filter { file ->
+                    val ext = file.name.orEmpty().substringAfterLast('.', "").lowercase()
+                    ext in supportedExt
+                }
+                .filter { file ->
+                    val fingerprint = "${file.length()}:${file.lastModified()}"
+                    seenPrefs.getString(file.uri.toString(), null) != fingerprint
+                }
                 .sortedBy { it.name.orEmpty() }
 
             val sources = candidateFiles.map { file ->
@@ -96,7 +136,6 @@ class WatchedFolderManager @Inject constructor(
                     openStream = { context.contentResolver.openInputStream(file.uri) }
                 )
             }
-
             if (sources.isNotEmpty()) {
                 val report = libraryImporter.importSources(
                     sources = sources,
@@ -105,6 +144,13 @@ class WatchedFolderManager @Inject constructor(
                 allBooks.addAll(report.importedBooks)
                 allDuplicates.addAll(report.duplicates)
                 allRejected.addAll(report.rejected)
+                // Only remember files the importer actually processed, so a
+                // failed import is retried on the next scan.
+                candidateFiles.forEach { file ->
+                    seenPrefs.edit()
+                        .putString(file.uri.toString(), "${file.length()}:${file.lastModified()}")
+                        .apply()
+                }
             }
             libraryDao.markWatchedFolderScanned(folder.id, System.currentTimeMillis())
         }

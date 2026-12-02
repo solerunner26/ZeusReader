@@ -133,9 +133,14 @@ class LibraryViewModel @Inject constructor(
         _selectedRackCategory.value = category
     }
 
+    private val coverRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun refreshCoversAndMetadata(books: List<LibraryBookSummary>) {
-        val extractor = coverExtractor ?: return
-        val dao = libraryDao ?: return
+        // LaunchedEffect(books.size) can re-enter while a pass is still running;
+        // never run two enrichment passes at once.
+        if (!coverRefreshInFlight.compareAndSet(false, true)) return
+        val extractor = coverExtractor ?: run { coverRefreshInFlight.set(false); return }
+        val dao = libraryDao ?: run { coverRefreshInFlight.set(false); return }
         details?.let { store ->
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 var learned = false
@@ -144,8 +149,18 @@ class LibraryViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            books.filter { it.coverPath.isNullOrBlank() || it.authors.isBlank() || it.category == "General" }
+            try {
+                // Books that already failed a network lookup are not retried on
+                // every library emission; retry at most weekly per edition.
+                val attempts = appContext?.getSharedPreferences("zeus_cover_attempts", 0)
+                val nowMs = System.currentTimeMillis()
+                books.filter { it.coverPath.isNullOrBlank() || it.authors.isBlank() || it.category == "General" }
+                    .filter { book ->
+                        val last = attempts?.getLong(book.editionId, 0L) ?: 0L
+                        nowMs - last > 7L * 24 * 60 * 60 * 1000
+                    }
                 .forEach { book ->
+                    attempts?.edit()?.putLong(book.editionId, System.currentTimeMillis())?.apply()
                     val meta = extractor.extractAndEnrich(
                         editionId = book.editionId,
                         title = book.title,
@@ -159,6 +174,9 @@ class LibraryViewModel @Inject constructor(
                     }
                     dao.updateWorkMetadata(book.workId, meta.authors, meta.category)
                 }
+            } finally {
+                coverRefreshInFlight.set(false)
+            }
         }
     }
 
