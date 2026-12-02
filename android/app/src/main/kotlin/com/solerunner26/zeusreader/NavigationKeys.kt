@@ -60,3 +60,18 @@ data object ActivityRoute : NavKey
 
 @Serializable
 data object HelpRoute : NavKey
+
+@Serializable
+data object RegisterRoute : NavKey
+
+@Serializable
+data object LoginRoute : NavKey
+
+@Serializable
+data object AccountRoute : NavKey
+
+@Serializable
+data object MascotOnboardingRoute : NavKey
+
+@Serializable
+data object MascotRoute : NavKey

@@ -21,7 +21,12 @@ import javax.inject.Singleton
 data class ExtractedBookMetadata(
     val coverPath: String? = null,
     val authors: String? = null,
-    val category: String = "General"
+    val category: String = "General",
+    /** Clean display title (dirty provider/filename titles are rewritten). */
+    val cleanedTitle: String = "",
+    val description: String = "",
+    val language: String = "",
+    val year: String = ""
 )
 
 /**
@@ -52,6 +57,10 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         }
         var resolvedAuthors = existingAuthors.takeIf { it.isNotBlank() }
         var resolvedCategory = inferCategoryFromTitle(title)
+        var resolvedDescription = ""
+        var resolvedLanguage = ""
+        var resolvedYear = ""
+        val cleanedTitle = cleanDisplayTitle(title)
 
         if (resolvedCoverPath == null && !localPath.isNullOrBlank()) {
             val sourceFile = File(localPath)
@@ -72,16 +81,25 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         }
 
         if (allowNetworkLookup && (resolvedCoverPath == null || resolvedAuthors == null || resolvedCategory == "General")) {
-            val remote = fetchOpenLibraryMetadata(title)
+            val remote = fetchOpenLibraryMetadata(cleanedTitle, resolvedAuthors.orEmpty())
+                ?: fetchGoogleBooksMetadata(cleanedTitle, resolvedAuthors.orEmpty())
             if (remote != null) {
                 if (resolvedAuthors == null && !remote.author.isNullOrBlank()) {
                     resolvedAuthors = remote.author
                 }
+                if (remote.description.isNotBlank()) resolvedDescription = remote.description
+                if (remote.language.isNotBlank()) resolvedLanguage = remote.language
+                if (remote.year.isNotBlank()) resolvedYear = remote.year
                 if (resolvedCategory == "General" && remote.category != "General") {
                     resolvedCategory = remote.category
                 }
                 if (resolvedCoverPath == null && remote.coverId != null) {
                     if (downloadOpenLibraryCover(remote.coverId, coverFile)) {
+                        resolvedCoverPath = coverFile.absolutePath
+                    }
+                }
+                if (resolvedCoverPath == null && remote.coverUrl != null) {
+                    if (downloadRemoteCover(remote.coverUrl, coverFile)) {
                         resolvedCoverPath = coverFile.absolutePath
                     }
                 }
@@ -91,7 +109,11 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         ExtractedBookMetadata(
             coverPath = resolvedCoverPath,
             authors = resolvedAuthors,
-            category = resolvedCategory
+            category = resolvedCategory,
+            cleanedTitle = cleanedTitle,
+            description = resolvedDescription,
+            language = resolvedLanguage,
+            year = resolvedYear
         )
     }
 
@@ -144,14 +166,19 @@ class BookCoverAndMetadataExtractor @Inject constructor(
     private data class OpenLibraryHit(
         val author: String?,
         val coverId: Int?,
-        val category: String
+        val category: String,
+        val coverUrl: String? = null,
+        val description: String = "",
+        val language: String = "",
+        val year: String = ""
     )
 
-    private fun fetchOpenLibraryMetadata(title: String): OpenLibraryHit? = runCatching {
+    private fun fetchOpenLibraryMetadata(title: String, authorHint: String = ""): OpenLibraryHit? = runCatching {
         val cleanTitle = title.replace(Regex("\\([^)]*\\)"), "").trim()
         if (cleanTitle.length < 3) return@runCatching null
         val encoded = URLEncoder.encode(cleanTitle, "UTF-8")
-        val conn = (URL("https://openlibrary.org/search.json?title=$encoded&limit=1").openConnection() as HttpURLConnection).apply {
+        val authorParam = if (authorHint.isNotBlank()) "&author=" + URLEncoder.encode(authorHint, "UTF-8") else ""
+        val conn = (URL("https://openlibrary.org/search.json?title=$encoded$authorParam&limit=3").openConnection() as HttpURLConnection).apply {
             connectTimeout = 4_000
             readTimeout = 4_000
         }
@@ -181,8 +208,68 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         }
     }.getOrNull()
 
+    /** Free Google Books metadata (no API key at low volume) as a second source. */
+    private fun fetchGoogleBooksMetadata(title: String, authorHint: String = ""): OpenLibraryHit? = runCatching {
+        if (title.length < 3) return@runCatching null
+        val q = buildString {
+            append("intitle:")
+            append(URLEncoder.encode(title, "UTF-8"))
+            if (authorHint.isNotBlank()) {
+                append("+inauthor:")
+                append(URLEncoder.encode(authorHint, "UTF-8"))
+            }
+        }
+        val conn = (URL("https://www.googleapis.com/books/v1/volumes?q=$q&maxResults=1").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4_000
+            readTimeout = 4_000
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val items = JSONObject(body).optJSONArray("items") ?: return@runCatching null
+            if (items.length() == 0) return@runCatching null
+            val info = items.getJSONObject(0).optJSONObject("volumeInfo") ?: return@runCatching null
+            val authors = info.optJSONArray("authors")
+            val author = if (authors != null && authors.length() > 0) authors.optString(0) else null
+            val links = info.optJSONObject("imageLinks")
+            val cover = (links?.optString("thumbnail") ?: links?.optString("smallThumbnail"))
+                ?.replace("http://", "https://")
+                ?.replace("zoom=5", "zoom=1")
+                ?.takeIf { it.isNotBlank() }
+            val cats = info.optJSONArray("categories")
+            val catText = if (cats != null && cats.length() > 0) cats.optString(0) else ""
+            OpenLibraryHit(
+                author = author?.takeIf { it.isNotBlank() },
+                coverId = null,
+                category = inferCategoryFromText("$title $catText"),
+                coverUrl = cover,
+                description = info.optString("description").take(600),
+                language = info.optString("language"),
+                year = info.optString("publishedDate").take(4)
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+
+    private fun downloadRemoteCover(url: String, targetFile: File): Boolean = runCatching {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 4_000
+            readTimeout = 6_000
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching false
+            conn.inputStream.use { input ->
+                FileOutputStream(targetFile).use { out -> input.copyTo(out) }
+            }
+            targetFile.exists() && targetFile.length() > 0L
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrDefault(false)
+
     private fun downloadOpenLibraryCover(coverId: Int, targetFile: File): Boolean = runCatching {
-        val conn = (URL("https://covers.openlibrary.org/b/id/$coverId-M.jpg").openConnection() as HttpURLConnection).apply {
+        val conn = (URL("https://covers.openlibrary.org/b/id/$coverId-L.jpg").openConnection() as HttpURLConnection).apply {
             connectTimeout = 4_000
             readTimeout = 6_000
         }
@@ -208,6 +295,28 @@ class BookCoverAndMetadataExtractor @Inject constructor(
             "Science",
             "General"
         )
+
+        /**
+         * Turn dirty provider/filename titles into display titles:
+         * "[PDF] [EPUB] Dune Download" -> "Dune",
+         * "Dune_1_-_Frank_Herbert" -> "Dune",
+         * "the-hobbit (J R R Tolkien)" -> "The Hobbit".
+         */
+        fun cleanDisplayTitle(raw: String): String {
+            var t = raw.trim()
+            t = t.replace(Regex("(?i)\\.(epub|pdf|mobi|azw3?|kf8|txt|html?|cbz)$"), "")
+            t = t.replace(Regex("(?i)\\[(pdf|epub)\\]"), " ")
+            t = t.replace(Regex("(?i)\\bdownload\\b"), " ")
+            // Ocean-style "Title_1_-_Author_Name": drop the "_-_Author" tail.
+            t = t.replace(Regex("_[0-9]+_-_.*$"), "")
+            t = t.replace('_', ' ').replace(Regex("\\s+-\\s+"), " - ")
+            t = t.replace(Regex("\\([^)]*\\)"), " ")
+            t = t.replace(Regex("\\s+"), " ").trim().trim('-', '.', ',')
+            if (t.length >= 3 && t == t.lowercase()) {
+                t = t.split(" ").joinToString(" ") { w -> w.replaceFirstChar { c -> c.uppercase() } }
+            }
+            return t.ifBlank { raw.trim() }
+        }
 
         fun inferCategoryFromTitle(title: String): String = inferCategoryFromText(title)
 

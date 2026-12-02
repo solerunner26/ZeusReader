@@ -212,6 +212,17 @@ internal fun VocabularyContent(
             ScreenTitle("Words", subtitle = "${due.size} due today · ${words.size} saved", modifier = Modifier.weight(1f))
             FlameArtifact(ZeusSizes.artifactSmall)
         }
+        // Words used to feel useless because there was no progress loop.
+        // Now the header shows today's goal, mastery and review progress.
+        val mastered = words.count { it.intervalDays >= 7 }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter),
+            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+        ) {
+            Eyebrow("Today: ${due.size} to review", accent = true)
+            Eyebrow("Mastered: $mastered", accent = false)
+            Eyebrow("Total: ${words.size}", accent = false)
+        }
         ZeusSegmented(
             options = listOf("Quiz", "Flashcards", "Saved"),
             selectedIndex = tab,
@@ -220,7 +231,7 @@ internal fun VocabularyContent(
         )
         if (words.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(horizontal = ZeusSpacing.gutter).padding(bottom = navClearance), contentAlignment = Alignment.Center) {
-                EmptyState(title = "No words yet", message = "Tap Dictionary on any word while reading and save it — then quiz yourself here in English, हिन्दी and ગુજરાતી.")
+                EmptyState(title = "Your word vault is empty", message = "While reading, tap Dictionary on any hard word and save it. Come back here daily: a 2-minute quiz keeps words in memory forever, and reviews count toward your Tome-Keeper Sparks.")
             }
             return@Column
         }

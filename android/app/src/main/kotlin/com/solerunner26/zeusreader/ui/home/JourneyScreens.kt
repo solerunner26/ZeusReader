@@ -60,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +86,11 @@ import com.solerunner26.zeusreader.ui.components.Eyebrow
 import com.solerunner26.zeusreader.ui.components.FlameArtifact
 import com.solerunner26.zeusreader.ui.components.GradientCard
 import com.solerunner26.zeusreader.ui.components.IconBox
+import com.solerunner26.zeusreader.account.UserAccountStore
+import com.solerunner26.zeusreader.account.saveAvatarImage
+import com.solerunner26.zeusreader.mascot.MascotCatalog
+import com.solerunner26.zeusreader.mascot.MascotStore
+import com.solerunner26.zeusreader.ui.account.AvatarPreview
 import com.solerunner26.zeusreader.ui.components.MenuRow
 import com.solerunner26.zeusreader.ui.components.PagerDots
 import com.solerunner26.zeusreader.ui.components.PrimaryButton
@@ -376,11 +382,29 @@ fun ProfileScreen(
     onOpenOffline: () -> Unit,
     onOpenOnline: () -> Unit,
     onOpenHelp: () -> Unit,
+    onOpenMascot: () -> Unit = {},
+    onOpenAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
+    val context = androidx.compose.ui.platform.LocalContext.current
     var editing by remember { mutableStateOf(false) }
+    // Real profile photo: picker -> app storage -> AvatarPreview.
+    val accountStore = remember { UserAccountStore(context) }
+    var avatarRefresh by remember { mutableIntStateOf(0) }
+    val avatarPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val path = saveAvatarImage(context, uri)
+            if (path != null) {
+                accountStore.setAvatarPath(path)
+                avatarRefresh++
+            }
+        }
+    }
+    val mascotStore = remember { MascotStore(context) }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -403,14 +427,21 @@ fun ProfileScreen(
                     .background(c.card),
                 contentAlignment = Alignment.Center
             ) {
-                CappedFontScale(1.2f) { Text(stats.displayName.ifBlank { "Z" }.take(1).uppercase(), style = type.display, color = c.accentInk) }
+                key(avatarRefresh) {
+                    val prof = accountStore.profile()
+                    if (prof.avatarPath.isNotBlank()) {
+                        AvatarPreview(profile = prof, onClick = { avatarPicker.launch("image/*") })
+                    } else {
+                        CappedFontScale(1.2f) { Text(stats.displayName.ifBlank { "Z" }.take(1).uppercase(), style = type.display, color = c.accentInk) }
+                    }
+                }
             }
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
                     .size(ZeusSpacing.touchMin)
                     .clip(ZeusShapes.circle)
-                    .clickable(role = Role.Button) { editing = true }
+                    .clickable(role = Role.Button) { avatarPicker.launch("image/*") }
                     .semantics { contentDescription = "Edit name" },
                 contentAlignment = Alignment.Center
             ) {
@@ -420,7 +451,7 @@ fun ProfileScreen(
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(stats.displayName.ifBlank { "Reader" }, style = type.headline, color = c.ink)
+            Text(accountStore.profile().displayName.ifBlank { stats.displayName.ifBlank { "Reader" } }, style = type.headline, color = c.ink)
             Text("${stats.activeReadingDays} reading days · best streak ${stats.bestStreakDays}", style = type.caption, color = c.muted, textAlign = TextAlign.Center)
         }
         ZeusCard(Modifier.fillMaxWidth(), padding = PaddingValues(vertical = ZeusSpacing.md)) {
@@ -444,6 +475,22 @@ fun ProfileScreen(
             MenuRow("Offline language packs", icon = Icons.Rounded.CloudDownload, chevron = true, onClick = onOpenOffline)
             ZeusDivider()
             MenuRow("Online books", icon = Icons.Rounded.Public, chevron = true, onClick = onOpenOnline)
+            ZeusDivider()
+            MenuRow(
+                if (mascotStore.hasSelected) "${mascotStore.displayName} · Tome-Keeper" else "Choose your Tome-Keeper",
+                icon = Icons.Rounded.Pets,
+                value = if (mascotStore.hasSelected) "${mascotStore.sparkBalance()} Sparks" else null,
+                chevron = true,
+                onClick = onOpenMascot
+            )
+            ZeusDivider()
+            MenuRow(
+                "My account",
+                icon = Icons.Rounded.ManageAccounts,
+                value = accountStore.profile().username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                chevron = true,
+                onClick = onOpenAccount
+            )
             ZeusDivider()
             MenuRow("Help & support", icon = Icons.AutoMirrored.Rounded.HelpOutline, chevron = true, onClick = onOpenHelp)
         }

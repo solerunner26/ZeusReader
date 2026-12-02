@@ -33,7 +33,22 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.runtime.mutableStateListOf
 import com.solerunner26.zeusreader.sync.TransferJobDto
 import com.solerunner26.zeusreader.ui.components.TextAction
@@ -108,6 +123,16 @@ fun OnlineAcquisitionScreen(
     val active = state.transfers.filter { isActiveTransfer(it) && it.job_id !in cleared }
     val finished = state.transfers.filter { !isActiveTransfer(it) && it.job_id !in cleared }
     val books = remember(state.searchResults) { groupBooks(state.searchResults) }
+    var searchElapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.isSearching) {
+        if (state.isSearching) {
+            searchElapsedSec = 0
+            while (true) {
+                kotlinx.coroutines.delay(1_000L)
+                searchElapsedSec += 1
+            }
+        }
+    }
     val search = {
         if (!state.isSearching && state.query.isNotBlank()) {
             history.addQuery(state.query)
@@ -178,22 +203,25 @@ fun OnlineAcquisitionScreen(
                             ZeusChip(f.label, preferred == f, { preferred = f; history.preferredFormat = f; historyVersion++ }, outline = preferred != f)
                         }
                     }
-                    PrimaryButton(
-                        label = if (state.isSearching) "Searching…" else "Search online",
-                        icon = Icons.Rounded.Search,
-                        leadingIcon = true,
-                        onClick = search,
-                        enabled = !state.isSearching && state.query.isNotBlank(),
-                        height = ZeusSpacing.secondaryButtonHeight + ZeusSpacing.xs,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (state.isSearching) ZeusLinearProgress()
+                    if (state.isSearching) {
+                        NeonSearchingButton(elapsedSec = searchElapsedSec)
+                    } else {
+                        PrimaryButton(
+                            label = "Search online",
+                            icon = Icons.Rounded.Search,
+                            leadingIcon = true,
+                            onClick = search,
+                            enabled = state.query.isNotBlank(),
+                            height = ZeusSpacing.secondaryButtonHeight + ZeusSpacing.xs,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 
-            if (showServerSettings) {
+            if (showServerSettings || state.isConnected != true) {
                 item(key = "server") {
-                    SectionCard(title = "Server settings · saved automatically") {
+                    SectionCard(title = "Server settings · saved permanently on this phone") {
                         ZeusTextField(
                             value = state.serverUrl,
                             onValueChange = { viewModel.updateServerConfig(it, state.pairingToken) },
@@ -480,4 +508,82 @@ private fun transferLabel(job: TransferJobDto): String = when (job.state) {
     "Failed" -> job.error_message?.let { "Failed · $it" } ?: "Failed"
     "Cancelled" -> "Cancelled"
     else -> job.state
+}
+
+
+/**
+ * Unmissable "we are working on it" state for slow shadow-library servers:
+ * a rotating neon ring around a spinner, live elapsed seconds, and a polite
+ * live-region announcement so nobody wonders whether the page is stuck.
+ */
+@Composable
+private fun NeonSearchingButton(elapsedSec: Int) {
+    val c = ZeusTheme.colors
+    val transition = rememberInfiniteTransition(label = "neon_search")
+    val rotation by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "neon_rotation"
+    )
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 700, easing = LinearEasing), RepeatMode.Reverse),
+        label = "neon_pulse"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Canvas(
+                modifier = Modifier
+                    .size(ZeusSizes.avatarXl)
+                    .rotate(rotation)
+            ) {
+                drawArc(
+                    color = c.accent,
+                    startAngle = 20f,
+                    sweepAngle = 130f,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = ZeusSpacing.xsPlus.toPx(),
+                        cap = StrokeCap.Round
+                    ),
+                    alpha = pulse
+                )
+                drawArc(
+                    color = c.glow,
+                    startAngle = 200f,
+                    sweepAngle = 110f,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = ZeusSpacing.xsPlus.toPx(),
+                        cap = StrokeCap.Round
+                    ),
+                    alpha = pulse
+                )
+            }
+            CircularProgressIndicator(
+                color = c.accent,
+                trackColor = c.glow,
+                modifier = Modifier.size(ZeusSizes.avatar)
+            )
+        }
+        Text(
+            "Searching the libraries… ${elapsedSec}s",
+            style = ZeusTheme.type.headline,
+            color = c.ink
+        )
+        Text(
+            "Slow servers can take up to a minute. Please keep waiting — we will show your books here.",
+            style = ZeusTheme.type.caption,
+            color = c.muted
+        )
+        ZeusLinearProgress()
+    }
 }

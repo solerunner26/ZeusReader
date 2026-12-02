@@ -72,7 +72,16 @@ import com.solerunner26.zeusreader.ui.components.Eyebrow
 import com.solerunner26.zeusreader.ui.components.Tone
 import com.solerunner26.zeusreader.ui.components.ZeusDialog
 import com.solerunner26.zeusreader.ui.components.ZeusLinearProgress
+import com.solerunner26.zeusreader.account.AuthState
+import com.solerunner26.zeusreader.account.UserAccountStore
+import com.solerunner26.zeusreader.mascot.MascotCatalog
+import com.solerunner26.zeusreader.mascot.MascotStore
+import com.solerunner26.zeusreader.ui.account.AccountProfileScreen
+import com.solerunner26.zeusreader.ui.account.LoginScreen
+import com.solerunner26.zeusreader.ui.account.RegisterScreen
 import com.solerunner26.zeusreader.ui.home.ActivityItem
+import com.solerunner26.zeusreader.ui.mascot.MascotOnboardingScreen
+import com.solerunner26.zeusreader.ui.mascot.TomeKeeperSanctuaryScreen
 import com.solerunner26.zeusreader.ui.home.ActivityScreen
 import com.solerunner26.zeusreader.ui.home.GoalDialog
 import com.solerunner26.zeusreader.ui.home.HelpScreen
@@ -128,7 +137,16 @@ fun MainNavigation(
 ) {
     val context = LocalContext.current
     val profile = remember { ReaderProfile(context) }
-    val backStack = rememberNavBackStack(if (profile.onboardingDone) HomeRoute else OnboardingRoute)
+    val accountStore = remember { UserAccountStore(context) }
+    val mascotStore = remember { MascotStore(context) }
+    fun startRoute(): NavKey = when {
+        accountStore.authState() == AuthState.NEED_REGISTER -> RegisterRoute
+        accountStore.authState() == AuthState.NEED_LOGIN -> LoginRoute
+        !profile.onboardingDone -> OnboardingRoute
+        !mascotStore.hasSelected -> MascotOnboardingRoute
+        else -> HomeRoute
+    }
+    val backStack = rememberNavBackStack(startRoute())
     val uiConfigViewModel: AppUiConfigViewModel = hiltViewModel()
     val uiConfig by uiConfigViewModel.config.collectAsStateWithLifecycle()
     val updateViewModel: AppUpdateViewModel = hiltViewModel()
@@ -144,7 +162,7 @@ fun MainNavigation(
         AppTheme.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
     }
     val currentTop = backStack.lastOrNull()
-    val isRootTab = currentTop is HomeRoute || currentTop is LibraryRoute || currentTop is VocabularyRoute || currentTop is ProfileRoute
+    val isRootTab = currentTop is HomeRoute || currentTop is LibraryRoute || currentTop is VocabularyRoute || currentTop is ProfileRoute || currentTop is MascotRoute
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showGoalDialog by remember { mutableStateOf(false) }
 
@@ -181,8 +199,32 @@ fun MainNavigation(
                 entry<OnboardingRoute> {
                     OnboardingScreen(onFinish = {
                         profile.onboardingDone = true
-                        goTab(HomeRoute)
+                        goTab(if (MascotStore(context).hasSelected) HomeRoute else MascotOnboardingRoute)
                     })
+                }
+
+                entry<RegisterRoute> {
+                    RegisterScreen(onRegistered = { goTab(if (profile.onboardingDone) MascotOnboardingRoute else OnboardingRoute) })
+                }
+
+                entry<LoginRoute> {
+                    LoginScreen(onLoggedIn = { goTab(if (mascotStore.hasSelected) HomeRoute else MascotOnboardingRoute) })
+                }
+
+                entry<AccountRoute> {
+                    AccountProfileScreen(
+                        onBack = popOrHome,
+                        onLoggedOut = { goTab(LoginRoute) },
+                        onDeleted = { goTab(RegisterRoute) }
+                    )
+                }
+
+                entry<MascotOnboardingRoute> {
+                    MascotOnboardingScreen(onDone = { goTab(HomeRoute) })
+                }
+
+                entry<MascotRoute> {
+                    TomeKeeperSanctuaryScreen(onBack = popOrHome)
                 }
 
                 entry<HomeRoute> {
@@ -310,7 +352,9 @@ fun MainNavigation(
                         onOpenHighlights = { backStack.add(PassagesRoute) },
                         onOpenOffline = { backStack.add(PrepareOfflineRoute) },
                         onOpenOnline = { backStack.add(OnlineRoute) },
-                        onOpenHelp = { backStack.add(HelpRoute) }
+                        onOpenHelp = { backStack.add(HelpRoute) },
+                        onOpenMascot = { goTab(MascotRoute) },
+                        onOpenAccount = { backStack.add(AccountRoute) }
                     )
                 }
 
@@ -354,7 +398,7 @@ fun MainNavigation(
         }
 
         if (isRootTab && !WindowInsets.isImeVisible) {
-            BottomBar(
+            ZeusBottomNavBar(
                 currentTop = currentTop,
                 onSelect = { goTab(it) },
                 modifier = Modifier
@@ -374,6 +418,109 @@ private val tabs = listOf(
     Tab(VocabularyRoute, "Words", Icons.Rounded.Translate, Icons.Rounded.Translate),
     Tab(ProfileRoute, "Me", Icons.Outlined.Person, Icons.Rounded.Person)
 )
+
+/**
+ * Five-slot nav bar: Home, Library, raised glowing Tome-Keeper center slot
+ * (labelled with the companion's name or "My Mascot", live emoji avatar with
+ * a golden daily-goal progress ring), Words, Me.
+ */
+@Composable
+private fun ZeusBottomNavBar(
+    currentTop: Any?,
+    onSelect: (NavKey) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val mascot = remember(currentTop) { MascotStore(context) }
+    val species = MascotCatalog.speciesById(mascot.speciesId)
+    val statsVm: StatsViewModel = hiltViewModel()
+    val stats by statsVm.uiState.collectAsStateWithLifecycle()
+    val goalProgress = if (stats.dailyGoalMinutes > 0) {
+        (stats.todayMinutes.toFloat() / stats.dailyGoalMinutes).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val c = ZeusTheme.colors
+    val centerSelected = currentTop is MascotRoute
+    CappedFontScale(1.3f) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .widthIn(max = ZeusSizes.contentMaxWidth)
+                .height(ZeusSpacing.navHeight)
+                .zeusCard(ZeusShapes.nav, elevation = ZeusSizes.shadowLift)
+                .padding(horizontal = ZeusSpacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.take(2).forEach { tab ->
+                BottomTabButton(tab, currentTop) { onSelect(tab.route) }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("nav_mascot_button")
+                    .clickable { onSelect(MascotRoute) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(ZeusSizes.iconBox + ZeusSpacing.sm)
+                        .clip(ZeusShapes.circle)
+                        .background(if (centerSelected) c.accent else c.glow),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        progress = { goalProgress },
+                        color = c.accent,
+                        trackColor = c.line,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Text(
+                        if (mascot.hasSelected) species.emoji else "🥚",
+                        style = ZeusTheme.type.headline
+                    )
+                }
+                Text(
+                    if (mascot.hasSelected) mascot.displayName.take(12) else "My Mascot",
+                    style = ZeusTheme.type.tiny,
+                    color = if (centerSelected) c.ink else c.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            tabs.drop(2).forEach { tab ->
+                BottomTabButton(tab, currentTop) { onSelect(tab.route) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomTabButton(tab: Tab, currentTop: Any?, onSelect: () -> Unit) {
+    val c = ZeusTheme.colors
+    val selected = currentTop == tab.route
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .testTag("nav_tab_" + tab.label.lowercase())
+            .clickable { onSelect() }
+            .padding(horizontal = ZeusSpacing.sm, vertical = ZeusSpacing.xs)
+    ) {
+        Icon(
+            if (selected) tab.iconSelected else tab.icon,
+            contentDescription = tab.label,
+            tint = if (selected) c.accentInk else c.muted,
+            modifier = Modifier.size(ZeusSizes.iconLg)
+        )
+        Text(
+            tab.label,
+            style = ZeusTheme.type.tiny,
+            color = if (selected) c.ink else c.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
 
 /** Fixed 4-tab bottom bar: filled icon on a gradient pill for the active tab. */
 @Composable

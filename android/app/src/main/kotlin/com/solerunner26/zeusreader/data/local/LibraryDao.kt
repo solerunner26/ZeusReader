@@ -107,6 +107,26 @@ interface LibraryDao {
     @Query("UPDATE editions SET cover_path = :coverPath WHERE id = :editionId")
     suspend fun updateEditionCover(editionId: String, coverPath: String?)
 
+    // Full enrichment write-back: only non-blank values overwrite, so a weak
+    // lookup can never blank out good data. Title is written by the caller only
+    // when it actually cleaned a dirty provider/filename title.
+    @Query(
+        "UPDATE works SET title = CASE WHEN :title != '' THEN :title ELSE title END, " +
+            "authors = COALESCE(NULLIF(:authors, ''), authors), " +
+            "description = CASE WHEN :description != '' THEN :description ELSE description END, " +
+            "language = CASE WHEN :language != '' THEN :language ELSE language END, " +
+            "category = CASE WHEN :category = '' OR :category = 'General' THEN category ELSE :category END " +
+            "WHERE id = :workId"
+    )
+    suspend fun updateWorkEnrichment(
+        workId: String,
+        title: String,
+        authors: String?,
+        description: String,
+        language: String,
+        category: String
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEdition(edition: EditionEntity)
 

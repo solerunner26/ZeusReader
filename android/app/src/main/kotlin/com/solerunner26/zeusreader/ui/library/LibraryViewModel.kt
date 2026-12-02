@@ -172,7 +172,19 @@ class LibraryViewModel @Inject constructor(
                     if (meta.coverPath != null && meta.coverPath != book.coverPath) {
                         dao.updateEditionCover(book.editionId, meta.coverPath)
                     }
-                    dao.updateWorkMetadata(book.workId, meta.authors, meta.category)
+                    // Write back the cleaned title + description/language so
+                    // downloaded books stop looking like raw filenames.
+                    val titleToWrite = meta.cleanedTitle.takeIf {
+                        it.isNotBlank() && it != book.title
+                    } ?: ""
+                    dao.updateWorkEnrichment(
+                        workId = book.workId,
+                        title = titleToWrite,
+                        authors = meta.authors,
+                        description = meta.description,
+                        language = meta.language,
+                        category = meta.category
+                    )
                 }
             } finally {
                 coverRefreshInFlight.set(false)
