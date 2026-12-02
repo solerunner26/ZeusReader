@@ -71,6 +71,18 @@ private class SanitizingContainer(
     }
 }
 
+/** Decode XHTML bytes honoring the declared XML encoding (falls back to UTF-8). */
+private fun decodeMarkupBytes(bytes: ByteArray): String {
+    val declared = runCatching {
+        val prefix = bytes.take(1024).toByteArray().toString(Charsets.US_ASCII)
+        Regex("""encoding\s*=\s*['"]([A-Za-z0-9._-]+)['"]""", RegexOption.IGNORE_CASE)
+            .find(prefix)?.groupValues?.get(1)
+    }.getOrNull()
+    val charset = declared?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() }
+        ?: Charsets.UTF_8
+    return bytes.toString(charset)
+}
+
 class ReadiumEpubSession(
     private val context: Context
 ) : ReaderEngine, AutoCloseable {
@@ -231,17 +243,6 @@ class ReadiumEpubSession(
 
     private fun normalizedHref(href: String?): String =
         href.orEmpty().substringBefore('#')
-
-    private fun decodeMarkupBytes(bytes: ByteArray): String {
-        val declared = runCatching {
-            val prefix = bytes.take(1024).toByteArray().toString(Charsets.US_ASCII)
-            Regex("encoding\\s*=\\s*['\"]([A-Za-z0-9._-]+)['\"]", RegexOption.IGNORE_CASE)
-                .find(prefix)?.groupValues?.get(1)
-        }.getOrNull()
-        val charset = declared?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() }
-            ?: Charsets.UTF_8
-        return bytes.toString(charset)
-    }
 
     override fun close() {
         runCatching { publication?.close() }

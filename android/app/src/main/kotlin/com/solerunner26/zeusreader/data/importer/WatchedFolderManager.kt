@@ -155,7 +155,7 @@ class WatchedFolderManager @Inject constructor(
             libraryDao.markWatchedFolderScanned(folder.id, System.currentTimeMillis())
         }
 
-        return ImportBatchReport(
+        ImportBatchReport(
             importedBooks = allBooks,
             duplicates = allDuplicates,
             rejected = allRejected

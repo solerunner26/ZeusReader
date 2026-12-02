@@ -162,7 +162,7 @@ class AppUiConfigRepository @Inject constructor(
             prefs[Keys.AUTO_DOWNLOAD_LANGUAGE_PACKS] = next.autoDownloadLanguagePacks
             prefs[Keys.V1_MIGRATED] = true
         }
-        AppLanguageManager.apply(context, fromPreferences(context.appUiConfigDataStore.data.first()))
+        AppLanguageManager.apply(context, fromPreferences(context.appUiConfigDataStore.data.first()).appLanguage)
     }
 
     private fun fromPreferences(prefs: Preferences): AppUiConfig = AppUiConfig(

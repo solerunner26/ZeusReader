@@ -3,9 +3,12 @@ package com.solerunner26.zeusreader.reader.prefs
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.MultiProcessDataStoreFactory
+import androidx.datastore.core.Serializer
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -16,11 +19,19 @@ import java.util.concurrent.ConcurrentHashMap
 internal object MultiProcessPreferences {
     private val stores = ConcurrentHashMap<String, DataStore<Preferences>>()
 
+    private val preferencesSerializer = object : Serializer<Preferences> {
+        override val defaultValue: Preferences = PreferencesSerializer.defaultValue
+        override suspend fun readFrom(input: InputStream): Preferences =
+            PreferencesSerializer.readFrom(input)
+        override suspend fun writeTo(t: Preferences, output: OutputStream) =
+            PreferencesSerializer.writeTo(t, output)
+    }
+
     fun get(context: Context, name: String): DataStore<Preferences> =
         stores.computeIfAbsent(name) {
             val appContext = context.applicationContext
             MultiProcessDataStoreFactory.create(
-                serializer = PreferencesSerializer,
+                serializer = preferencesSerializer,
                 produceFile = {
                     File(appContext.filesDir, "datastore/$name.preferences_pb")
                 }
