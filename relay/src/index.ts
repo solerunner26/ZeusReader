@@ -1,3 +1,13 @@
+import {
+  ALLOWED_FORMATS,
+  checkMagic,
+  constantTimeEqual,
+  isTokenConfigured,
+  readBodyWithCap,
+  sanitizeFormat,
+  validateDownloadUrl,
+} from "./validate";
+
 export interface Env {
   DB: D1Database;
   CACHE: KVNamespace;
@@ -44,7 +54,10 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 function checkAuth(req: Request, env: Env): boolean {
-  const expected = (env.ZEUS_TOKEN || "zeus-dev-pairing-token").trim();
+  // Fail closed: no token configured (or the legacy public default) means
+  // nobody is authenticated. There is intentionally no built-in fallback.
+  if (!isTokenConfigured(env.ZEUS_TOKEN)) return false;
+  const expected = (env.ZEUS_TOKEN || "").trim();
   const auth = req.headers.get("Authorization") || "";
   const xToken = req.headers.get("X-Zeus-Token") || "";
   let candidate = "";
@@ -53,28 +66,37 @@ function checkAuth(req: Request, env: Env): boolean {
   } else if (xToken) {
     candidate = xToken.trim();
   }
-  return candidate.length > 0 && candidate === expected;
+  return candidate.length > 0 && constantTimeEqual(candidate, expected);
 }
 
-async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", buffer);
+const WORKERS_AI_MODEL = "@cf/meta/llama-3-8b-instruct";
+const MAX_TRANSFER_BYTES_R2 = 200 * 1024 * 1024;
+const MAX_TRANSFER_BYTES_KV = 24 * 1024 * 1024; // KV values are capped at 25 MiB
+const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
+const MAX_JSON_BYTES = 1024 * 1024;
+
+async function parseJsonBody<T>(req: Request, maxBytes = MAX_JSON_BYTES): Promise<T | null> {
+  const len = Number(req.headers.get("content-length") || "0");
+  if (len > maxBytes) return null;
+  try {
+    const text = await req.text();
+    if (text.length > maxBytes) return null;
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function sha256Hex(buffer: ArrayBufferLike): Promise<string> {
+  const copy = new Uint8Array(buffer.byteLength);
+  copy.set(new Uint8Array(buffer));
+  const hash = await crypto.subtle.digest("SHA-256", copy.buffer);
   return Array.from(new Uint8Array(hash))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
 
-function isDisguisedOrHtml(bytes: Uint8Array): { ok: boolean; reason?: string } {
-  if (bytes.length < 4) return { ok: false, reason: "Empty file" };
-  // Reject Windows PE / ELF / APK-like HTML wrappers
-  const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.slice(0, 256)).trim().toLowerCase();
-  if (head.startsWith("<!doctype html") || head.startsWith("<html")) {
-    return { ok: false, reason: "HTML verification page returned instead of book binary" };
-  }
-  if (bytes[0] === 0x4d && bytes[1] === 0x5a) {
-    return { ok: false, reason: "Executable binary rejected" };
-  }
-  return { ok: true };
-}
+// Magic-byte/format validation lives in ./validate (checkMagic).
 
 async function fetchSlumStatus(env: Env): Promise<Record<string, unknown>> {
   const cacheKey = "slum:snapshot";
@@ -93,10 +115,14 @@ async function fetchSlumStatus(env: Env): Promise<Record<string, unknown>> {
         { name: "Sci-Hub", host: "sci-hub.ru", role: "catalogue_search" },
         { name: "Memory of the World", host: "library.memoryoftheworld.org", role: "catalogue_and_delivery" },
       ];
+      const lowerHtml = html.toLowerCase();
       const providers = known.map((p) => ({
         name: p.name,
-        overall_status: html.toLowerCase().includes(p.name.toLowerCase().split(" ")[0]) ? "UP" : "UNKNOWN",
-        domains: [{ host: p.host, role: p.role, health: "up" }],
+        // Only claim UP when the provider's full name actually appears on the
+        // status page; per-domain health is not scraped, so report "unknown"
+        // instead of inventing an "up".
+        overall_status: lowerHtml.includes(p.name.toLowerCase()) ? "UP" : "UNKNOWN",
+        domains: [{ host: p.host, role: p.role, health: "unknown" }],
       }));
       const snapshot = {
         fetched_at_utc: new Date().toISOString(),
@@ -120,8 +146,8 @@ async function fetchSlumStatus(env: Env): Promise<Record<string, unknown>> {
     providers: [
       {
         name: "Memory of the World",
-        overall_status: "UP",
-        domains: [{ host: "library.memoryoftheworld.org", role: "catalogue_and_delivery", health: "up" }],
+        overall_status: "UNKNOWN",
+        domains: [{ host: "library.memoryoftheworld.org", role: "catalogue_and_delivery", health: "unknown" }],
       },
     ],
   };
@@ -225,7 +251,7 @@ async function runWorkersAi(env: Env, prompt: string): Promise<string> {
       // fall through to Workers AI
     }
   }
-  for (const model of ["@cf/meta/llama-3-8b-instruct", "@cf/mistral/mistral-7b-instruct-v0.1"] as const) {
+  for (const model of [WORKERS_AI_MODEL, "@cf/mistral/mistral-7b-instruct-v0.1"] as const) {
     try {
       const res = (await env.AI.run(model, {
         messages: [{ role: "user", content: prompt }],
@@ -240,8 +266,77 @@ async function runWorkersAi(env: Env, prompt: string): Promise<string> {
   return "";
 }
 
+
+async function processTransfer(env: Env, jobId: string): Promise<void> {
+  const job = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE job_id = ?")
+    .bind(jobId)
+    .first<{ download_url: string; format: string; state: string }>();
+  if (!job || job.state === "Cancelled") return;
+  const fmt = sanitizeFormat(job.format) || "epub";
+  const setJob = async (state: string, progress: number, extra: Record<string, unknown> = {}) => {
+    const cols = Object.keys(extra);
+    const sql =
+      `UPDATE transfer_jobs SET state = ?, progress_percent = ?, updated_at_ms = ?` +
+      (cols.length ? `, ${cols.map((c) => `${c} = ?`).join(", ")}` : "") +
+      ` WHERE job_id = ?`;
+    await env.DB.prepare(sql)
+      .bind(state, progress, Date.now(), ...cols.map((c) => extra[c]), jobId)
+      .run();
+  };
+  try {
+    await setJob("Downloading", 10);
+    const check = validateDownloadUrl(job.download_url);
+    if (!check.ok) {
+      await setJob("Failed", 0, { error_message: check.reason || "Invalid download URL" });
+      return;
+    }
+    const dlResp = await fetch(job.download_url, {
+      headers: { "User-Agent": "ZeusReader/1.0" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!dlResp.ok) {
+      const needsBrowser = dlResp.status === 403 || dlResp.status === 429;
+      await setJob(needsBrowser ? "NeedsBrowser" : "Failed", 0, {
+        browser_url: needsBrowser ? job.download_url : null,
+        error_message: `Provider returned HTTP ${dlResp.status}`,
+      });
+      return;
+    }
+    const cap = env.BACKUPS ? MAX_TRANSFER_BYTES_R2 : MAX_TRANSFER_BYTES_KV;
+    const buf = await readBodyWithCap(dlResp, cap);
+    if (buf === null) {
+      await setJob("Failed", 0, { error_message: `File exceeds ${cap} byte relay limit` });
+      return;
+    }
+    const magic = checkMagic(new Uint8Array(buf), fmt);
+    if (!magic.ok) {
+      await setJob("NeedsBrowser", 0, {
+        browser_url: job.download_url,
+        error_message: magic.reason || "Interactive verification required",
+      });
+      return;
+    }
+    if ((await env.DB.prepare("SELECT state FROM transfer_jobs WHERE job_id = ?").bind(jobId).first<{ state: string }>())?.state === "Cancelled") {
+      return;
+    }
+    const sha256 = await sha256Hex(buf);
+    const r2Key = `books/${jobId}.${fmt}`;
+    if (env.BACKUPS) {
+      await env.BACKUPS.put(r2Key, buf);
+    } else {
+      // No R2 bucket: KV is a cache, not durable storage (25 MiB value cap,
+      // TTL below). The job row keeps r2_key so /file can serve it while it lasts.
+      await env.CACHE.put(r2Key, buf, { expirationTtl: 86400 * 7 });
+    }
+    await setJob("ReadyOnServer", 100, { file_sha256: sha256, byte_size: buf.byteLength, r2_key: r2Key });
+  } catch (e) {
+    await setJob("Failed", 0, { error_message: e instanceof Error ? e.message.slice(0, 300) : "Download failed" });
+  }
+}
+
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (req.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -253,7 +348,8 @@ export default {
         status: "ok",
         api_version: "1.0",
         min_supported_client_api: "1.0",
-        ai_enabled: true,
+        ai_enabled: Boolean(env.AI),
+        token_configured: isTokenConfigured(env.ZEUS_TOKEN),
         runtime: "cloudflare-worker",
       });
     }
@@ -286,7 +382,15 @@ export default {
     }
 
     if (path === "/v1/transfers" && req.method === "POST") {
-      const body = (await req.json()) as TransferCreateBody;
+      const body = await parseJsonBody<TransferCreateBody>(req);
+      if (!body || !body.idempotency_key || !body.title || !body.download_url) {
+        return jsonResponse({ detail: "idempotency_key, title and download_url are required" }, 400);
+      }
+      const fmt = sanitizeFormat(body.format || "");
+      if (!fmt) return jsonResponse({ detail: `Unsupported format '${body.format}'` }, 400);
+      const urlCheck = validateDownloadUrl(body.download_url);
+      if (!urlCheck.ok) return jsonResponse({ detail: urlCheck.reason }, 400);
+
       const existing = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE idempotency_key = ?")
         .bind(body.idempotency_key)
         .first<Record<string, unknown>>();
@@ -294,77 +398,30 @@ export default {
 
       const jobId = crypto.randomUUID();
       const now = Date.now();
-      let state = "Downloading";
-      let progress = 10;
-      let sha256: string | null = null;
-      let byteSize: number | null = null;
-      let r2Key: string | null = null;
-      let browserUrl: string | null = null;
-      let errorMsg: string | null = null;
-
-      try {
-        const dlResp = await fetch(body.download_url, {
-          headers: { "User-Agent": "ZeusReader/1.0" },
-          redirect: "follow",
-        });
-        if (!dlResp.ok) {
-          state = dlResp.status === 403 || dlResp.status === 429 ? "NeedsBrowser" : "Failed";
-          browserUrl = state === "NeedsBrowser" ? body.download_url : null;
-          errorMsg = `Provider returned HTTP ${dlResp.status}`;
-        } else {
-          const buf = await dlResp.arrayBuffer();
-          const check = isDisguisedOrHtml(new Uint8Array(buf));
-          if (!check.ok) {
-            state = "NeedsBrowser";
-            browserUrl = body.download_url;
-            errorMsg = check.reason || "Interactive verification required";
-          } else {
-            sha256 = await sha256Hex(buf);
-            byteSize = buf.byteLength;
-            r2Key = `books/${jobId}.${body.format.toLowerCase()}`;
-            if (env.BACKUPS) {
-              await env.BACKUPS.put(r2Key, buf);
-            } else {
-              await env.CACHE.put(r2Key, buf, { expirationTtl: 86400 * 7 });
-            }
-            state = "ReadyOnServer";
-            progress = 100;
-          }
-        }
-      } catch (e) {
-        state = "Failed";
-        errorMsg = e instanceof Error ? e.message : "Download failed";
-      }
-
       await env.DB.prepare(
         `INSERT INTO transfer_jobs
          (job_id, idempotency_key, source, title, authors_json, language, year, format, download_url, state, progress_percent, error_message, browser_url, file_sha256, byte_size, r2_key, created_at_ms, updated_at_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Queued', 0, NULL, NULL, NULL, NULL, NULL, ?, ?)`
       )
         .bind(
           jobId,
           body.idempotency_key,
-          body.source,
-          body.title,
-          JSON.stringify(body.authors || []),
-          body.language || "",
-          body.year || "",
-          body.format,
+          String(body.source || "").slice(0, 200),
+          String(body.title).slice(0, 500),
+          JSON.stringify((body.authors || []).slice(0, 50)),
+          String(body.language || "").slice(0, 32),
+          String(body.year || "").slice(0, 16),
+          fmt,
           body.download_url,
-          state,
-          progress,
-          errorMsg,
-          browserUrl,
-          sha256,
-          byteSize,
-          r2Key,
           now,
           now
         )
         .run();
 
+      // Download in the background; clients poll GET /v1/transfers/{id}.
+      ctx.waitUntil(processTransfer(env, jobId));
       const saved = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE job_id = ?").bind(jobId).first();
-      return jsonResponse(saved);
+      return jsonResponse(saved, 202);
     }
 
     if (path === "/v1/transfers" && req.method === "GET") {
@@ -377,14 +434,17 @@ export default {
       const job = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE job_id = ?")
         .bind(fileMatch[1])
         .first<{ r2_key?: string; format?: string; title?: string }>();
-      if (!job || !job.r2_key) return jsonResponse({ detail: "File not ready" }, 404);
+      if (!job || !job.r2_key || (job as { state?: string }).state !== "ReadyOnServer") {
+        return jsonResponse({ detail: "File not ready" }, 404);
+      }
+      const safeFmt = sanitizeFormat(job.format || "epub") || "epub";
       if (env.BACKUPS) {
         const obj = await env.BACKUPS.get(job.r2_key);
         if (!obj) return jsonResponse({ detail: "File missing in R2" }, 404);
         return new Response(obj.body, {
           headers: {
             "Content-Type": "application/octet-stream",
-            "Content-Disposition": `attachment; filename="book.${job.format || "epub"}"`,
+            "Content-Disposition": `attachment; filename="book.${safeFmt}"`,
             ...CORS_HEADERS,
           },
         });
@@ -394,7 +454,7 @@ export default {
       return new Response(cachedBuf, {
         headers: {
           "Content-Type": "application/octet-stream",
-          "Content-Disposition": `attachment; filename="book.${job.format || "epub"}"`,
+          "Content-Disposition": `attachment; filename="book.${safeFmt}"`,
           ...CORS_HEADERS,
         },
       });
@@ -402,11 +462,20 @@ export default {
 
     const cancelMatch = path.match(/^\/v1\/transfers\/([^/]+)\/cancel$/);
     if (cancelMatch && req.method === "POST") {
+      const existing = await env.DB.prepare("SELECT r2_key FROM transfer_jobs WHERE job_id = ?")
+        .bind(cancelMatch[1])
+        .first<{ r2_key?: string }>();
+      if (!existing) return jsonResponse({ detail: "Not found" }, 404);
       await env.DB.prepare("UPDATE transfer_jobs SET state = 'Cancelled', updated_at_ms = ? WHERE job_id = ?")
         .bind(Date.now(), cancelMatch[1])
         .run();
+      if (existing.r2_key) {
+        // Remove the stored bytes too; a cancelled job must not keep serving files.
+        if (env.BACKUPS) await env.BACKUPS.delete(existing.r2_key).catch(() => undefined);
+        else await env.CACHE.delete(existing.r2_key).catch(() => undefined);
+      }
       const job = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE job_id = ?").bind(cancelMatch[1]).first();
-      return jsonResponse(job || { detail: "Not found" }, job ? 200 : 404);
+      return jsonResponse(job);
     }
 
     const retryMatch = path.match(/^\/v1\/transfers\/([^/]+)\/retry$/);
@@ -415,66 +484,121 @@ export default {
         .bind(retryMatch[1])
         .first<Record<string, unknown>>();
       if (!existing) return jsonResponse({ detail: "Not found" }, 404);
-      await env.DB.prepare("UPDATE transfer_jobs SET state = 'Queued', updated_at_ms = ? WHERE job_id = ?")
+      await env.DB.prepare("UPDATE transfer_jobs SET state = 'Queued', error_message = NULL, updated_at_ms = ? WHERE job_id = ?")
         .bind(Date.now(), retryMatch[1])
         .run();
+      ctx.waitUntil(processTransfer(env, retryMatch[1]));
       const updated = await env.DB.prepare("SELECT * FROM transfer_jobs WHERE job_id = ?").bind(retryMatch[1]).first();
-      return jsonResponse(updated);
+      return jsonResponse(updated, 202);
     }
 
     if (path === "/v1/sync" && req.method === "POST") {
-      const body = (await req.json()) as { since_ms?: number; records?: SyncRecord[] };
+      const body = await parseJsonBody<{ since_ms?: number; records?: SyncRecord[]; limit?: number }>(req, 8 * 1024 * 1024);
+      if (!body) return jsonResponse({ detail: "Invalid JSON body" }, 400);
       const sinceMs = body.since_ms || 0;
-      const incoming = body.records || [];
+      const limit = Math.min(Math.max(body.limit || 500, 1), 1000);
+      const incoming = (body.records || []).slice(0, 1000);
+      const conflicts: Array<Record<string, unknown>> = [];
       for (const rec of incoming) {
+        if (!rec.record_type || !rec.record_id || typeof rec.payload_json !== "string") continue;
         const existing = await env.DB.prepare(
-          "SELECT version, updated_at_ms FROM sync_records WHERE record_type = ? AND record_id = ?"
+          "SELECT version, updated_at_ms, payload_json FROM sync_records WHERE record_type = ? AND record_id = ?"
         )
           .bind(rec.record_type, rec.record_id)
-          .first<{ version: number; updated_at_ms: number }>();
-        const nextVersion = Math.max(rec.version || 1, (existing?.version || 0) + 1);
-        if (!existing || rec.updated_at_ms >= existing.updated_at_ms) {
+          .first<{ version: number; updated_at_ms: number; payload_json: string }>();
+        if (!existing) {
           await env.DB.prepare(
             `INSERT INTO sync_records (record_type, record_id, edition_id, payload_json, version, updated_at_ms, deleted_at_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(record_type, record_id) DO UPDATE SET
-               edition_id = excluded.edition_id,
-               payload_json = excluded.payload_json,
-               version = excluded.version,
-               updated_at_ms = excluded.updated_at_ms,
-               deleted_at_ms = excluded.deleted_at_ms`
+             VALUES (?, ?, ?, ?, 1, ?, ?)`
           )
-            .bind(
-              rec.record_type,
-              rec.record_id,
-              rec.edition_id || "",
-              rec.payload_json,
-              nextVersion,
-              rec.updated_at_ms,
-              rec.deleted_at_ms ?? null
-            )
+            .bind(rec.record_type, rec.record_id, rec.edition_id || "", rec.payload_json, rec.updated_at_ms, rec.deleted_at_ms ?? null)
             .run();
+          continue;
         }
+        // Version-checked writes, same contract as the Python server: a stale
+        // base_version is a conflict, never a silent last-write-wins overwrite.
+        if ((rec.base_version || 0) !== existing.version) {
+          if (existing.payload_json !== rec.payload_json) {
+            conflicts.push({
+              record_type: rec.record_type,
+              record_id: rec.record_id,
+              server_version: existing.version,
+              client_base_version: rec.base_version || 0,
+              server_payload_json: existing.payload_json,
+              client_payload_json: rec.payload_json,
+            });
+            try {
+              await env.DB.prepare(
+                `INSERT INTO sync_conflicts (conflict_id, record_type, record_id, server_payload_json, client_payload_json, server_version, client_base_version, resolved, created_at_ms)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+              )
+                .bind(crypto.randomUUID(), rec.record_type, rec.record_id, existing.payload_json, rec.payload_json, existing.version, rec.base_version || 0, Date.now())
+                .run();
+            } catch {
+              // sync_conflicts table may not exist on older deployments; the
+              // conflict is still reported inline above.
+            }
+          }
+          continue;
+        }
+        if (existing.payload_json === rec.payload_json) continue; // idempotent re-send
+        await env.DB.prepare(
+          `UPDATE sync_records SET edition_id = ?, payload_json = ?, version = ?, updated_at_ms = ?, deleted_at_ms = ?
+           WHERE record_type = ? AND record_id = ?`
+        )
+          .bind(rec.edition_id || "", rec.payload_json, existing.version + 1, rec.updated_at_ms, rec.deleted_at_ms ?? null, rec.record_type, rec.record_id)
+          .run();
       }
-      const { results } = await env.DB.prepare("SELECT * FROM sync_records WHERE updated_at_ms >= ?")
-        .bind(sinceMs)
+      const { results } = await env.DB.prepare(
+        "SELECT * FROM sync_records WHERE updated_at_ms >= ? ORDER BY updated_at_ms ASC, record_type ASC, record_id ASC LIMIT ?"
+      )
+        .bind(sinceMs, limit + 1)
         .all();
-      return jsonResponse({ server_time_ms: Date.now(), records: results });
+      const page = results.slice(0, limit);
+      return jsonResponse({
+        server_time_ms: Date.now(),
+        records: page,
+        conflicts,
+        warnings: [],
+        next_since_ms: results.length > limit && page.length ? Number(page[page.length - 1].updated_at_ms) : null,
+      });
     }
 
     if (path === "/v1/backups" && req.method === "POST") {
-      const body = (await req.json()) as { mode: string; manifest_json: string; payload_b64: string };
-      const binStr = atob(body.payload_b64);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-      const sha = await sha256Hex(bytes.buffer);
+      const body = await parseJsonBody<{ mode: string; manifest_json: string; payload_b64: string }>(
+        req,
+        Math.ceil((MAX_BACKUP_BYTES * 4) / 3) + 1024 * 1024
+      );
+      if (!body || (body.mode !== "data_only" && body.mode !== "full") || !body.payload_b64) {
+        return jsonResponse({ detail: "mode (data_only|full) and payload_b64 are required" }, 400);
+      }
+      try {
+        JSON.parse(body.manifest_json || "{}");
+      } catch {
+        return jsonResponse({ detail: "manifest_json is not valid JSON" }, 400);
+      }
+      let bytes: Uint8Array;
+      try {
+        const binStr = atob(body.payload_b64);
+        bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      } catch {
+        return jsonResponse({ detail: "payload_b64 is not valid base64" }, 400);
+      }
+      if (bytes.byteLength > MAX_BACKUP_BYTES) {
+        return jsonResponse({ detail: "Backup payload too large" }, 413);
+      }
+      const sha = await sha256Hex(bytes.buffer as ArrayBuffer);
       const backupId = crypto.randomUUID();
       const r2Key = `backups/${backupId}.bin`;
       const now = Date.now();
       if (env.BACKUPS) {
         await env.BACKUPS.put(r2Key, bytes);
       } else {
-        await env.CACHE.put(r2Key, bytes.buffer, { expirationTtl: 86400 * 30 });
+        if (bytes.byteLength > MAX_TRANSFER_BYTES_KV) {
+          return jsonResponse({ detail: "Backup too large for KV fallback storage; enable R2" }, 413);
+        }
+        await env.CACHE.put(r2Key, bytes.buffer as ArrayBuffer, { expirationTtl: 86400 * 30 });
       }
       await env.DB.prepare(
         "INSERT INTO backups (backup_id, mode, manifest_json, sha256, byte_size, r2_key, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -490,7 +614,7 @@ export default {
     }
 
     if (path === "/v1/ai/explain-passage" && req.method === "POST") {
-      const body = (await req.json()) as { book_title?: string; passage_text?: string };
+      const body = (await parseJsonBody<{ book_title?: string; passage_text?: string }>(req)) || {};
       const title = body.book_title || "this book";
       const text = body.passage_text || "";
       const cacheKey = `ai:explain:${await sha256Hex(new TextEncoder().encode(`${title}:${text}`).buffer)}`;
@@ -502,11 +626,11 @@ export default {
           `Explain the following passage from "${title}" clearly in 2-4 concise sentences:\n\n${text}`
         )) || `Context note for "${title}": ${text.slice(0, 160)}`;
       await env.CACHE.put(cacheKey, explanation, { expirationTtl: 86400 * 30 });
-      return jsonResponse({ explanation, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : "@cf/meta/llama-3-8b-instruct" });
+      return jsonResponse({ explanation, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : WORKERS_AI_MODEL });
     }
 
     if (path === "/v1/ai/suggest-tags" && req.method === "POST") {
-      const body = (await req.json()) as { book_title?: string; passage_text?: string };
+      const body = (await parseJsonBody<{ book_title?: string; passage_text?: string }>(req)) || {};
       const text = body.passage_text || "";
       const raw = await runWorkersAi(
         env,
@@ -523,13 +647,13 @@ export default {
           .filter((w) => w.length > 5)
           .slice(0, 4);
       }
-      return jsonResponse({ tags, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : "@cf/meta/llama-3.1-8b-instruct" });
+      return jsonResponse({ tags, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : WORKERS_AI_MODEL });
     }
 
     // Context-aware book translation (ZeusReader v0.11): translates a run of consecutive sentences together so
     // meaning, tone and idioms carry across them, and returns one translation per sentence (aligned).
     if (path === "/v1/ai/translate" && req.method === "POST") {
-      const body = (await req.json()) as { sentences?: string[]; target?: string; book_title?: string; context_before?: string };
+      const body = (await parseJsonBody<{ sentences?: string[]; target?: string; book_title?: string; context_before?: string }>(req)) || {};
       const sentences = (body.sentences || []).map((s) => String(s)).slice(0, 24);
       const lang = body.target === "gu" ? "Gujarati" : body.target === "hi" ? "Hindi" : "";
       if (!lang || sentences.length === 0) return jsonResponse({ detail: "sentences and target (hi|gu) are required" }, 400);
@@ -557,7 +681,7 @@ export default {
         return jsonResponse({ detail: "AI translation unavailable", model: "none" }, 502);
       }
       await env.CACHE.put(cacheKey, JSON.stringify(translations), { expirationTtl: 86400 * 60 });
-      return jsonResponse({ translations, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : "@cf/meta/llama-3-8b-instruct" });
+      return jsonResponse({ translations, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : WORKERS_AI_MODEL });
     }
 
     return jsonResponse({ detail: "Not found" }, 404);

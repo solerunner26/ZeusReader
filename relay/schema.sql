@@ -39,3 +39,15 @@ CREATE TABLE IF NOT EXISTS backups (
     r2_key TEXT NOT NULL,
     created_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+    conflict_id TEXT PRIMARY KEY,
+    record_type TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    server_payload_json TEXT NOT NULL,
+    client_payload_json TEXT NOT NULL,
+    server_version INTEGER NOT NULL,
+    client_base_version INTEGER NOT NULL,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL
+);

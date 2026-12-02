@@ -18,3 +18,11 @@ id = "d7e2c295443c4f8e984d43b40acd521b"
 # [[r2_buckets]]
 # binding = "BACKUPS"
 # bucket_name = "zeusreader-backups"
+
+# NOTE: database_id / KV id above identify this deployment's resources; they are
+# not credentials. ZEUS_TOKEN and API keys must only ever be set as secrets:
+#   npx wrangler secret put ZEUS_TOKEN
+# Apply schema.sql after creating the D1 database:
+#   npx wrangler d1 execute zeusreader-db --file=schema.sql
+# Enable R2 (BACKUPS binding) for durable/large file storage; without it the
+# worker falls back to KV with a 25 MiB value cap and 7-day TTL for book files.
