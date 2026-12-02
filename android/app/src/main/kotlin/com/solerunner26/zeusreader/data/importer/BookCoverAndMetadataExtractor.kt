@@ -311,6 +311,8 @@ class BookCoverAndMetadataExtractor @Inject constructor(
             t = t.replace(Regex("_[0-9]+_-_.*$"), "")
             t = t.replace('_', ' ').replace(Regex("\\s+-\\s+"), " - ")
             t = t.replace(Regex("\\([^)]*\\)"), " ")
+            // Filename style "the-hobbit" (no spaces at all): hyphens are word breaks.
+            if (!t.contains(' ') && t.contains('-')) t = t.replace('-', ' ')
             t = t.replace(Regex("\\s+"), " ").trim().trim('-', '.', ',')
             if (t.length >= 3 && t == t.lowercase()) {
                 t = t.split(" ").joinToString(" ") { w -> w.replaceFirstChar { c -> c.uppercase() } }
