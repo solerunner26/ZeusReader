@@ -20,6 +20,6 @@ class OnlineAcquisitionViewModelTest {
     @Test
     fun `plain title stays title only`() {
         assertEquals("Dune" to "", OnlineAcquisitionViewModel.splitTitleAuthor("Dune"))
-        assertEquals("  " to "", OnlineAcquisitionViewModel.splitTitleAuthor("  ").let { it.first.trim() to it.second })
+        assertEquals("" to "", OnlineAcquisitionViewModel.splitTitleAuthor("  "))
     }
 }
