@@ -58,9 +58,9 @@ object TiffGuard {
             var ifdOffset = readUInt32(raf, littleEndian)
             var count = 0
             val visited = hashSetOf<Long>()
-            // visited guards IFD loops; stop as soon as the page limit is
-            // exceeded instead of walking a hostile 10k-IFD chain to the end.
-            while (ifdOffset in 8L until len && visited.add(ifdOffset) && count <= MAX_TIFF_PAGES) {
+            // visited guards IFD loops; the 30 MB size cap bounds the chain
+            // length, and the exact count is reported in rejection reasons.
+            while (ifdOffset in 8L until len && visited.add(ifdOffset)) {
                 raf.seek(ifdOffset)
                 if (ifdOffset + 2L > len) break
                 val entryCount = readUInt16(raf, littleEndian)

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.MultiProcessDataStoreFactory
 import androidx.datastore.core.Serializer
+import androidx.datastore.preferences.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.PreferencesSerializer
 import java.io.File
@@ -37,11 +38,19 @@ internal object MultiProcessPreferences {
     fun get(context: Context, name: String): DataStore<Preferences> =
         stores.computeIfAbsent(name) {
             val appContext = context.applicationContext
-            MultiProcessDataStoreFactory.create(
-                serializer = preferencesSerializer,
-                produceFile = {
-                    File(appContext.filesDir, "datastore/$name.preferences_pb")
-                }
-            )
+            val produceFile = {
+                File(appContext.filesDir, "datastore/$name.preferences_pb")
+            }
+            if (android.os.Build.FINGERPRINT.contains("robolectric", ignoreCase = true)) {
+                // The multi-process coordinator needs a native shared-counter
+                // library that JVM/Robolectric tests cannot load; unit tests
+                // are single-process, so the plain factory is equivalent there.
+                PreferenceDataStoreFactory.create(produceFile = produceFile)
+            } else {
+                MultiProcessDataStoreFactory.create(
+                    serializer = preferencesSerializer,
+                    produceFile = produceFile
+                )
+            }
         }
 }
