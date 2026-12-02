@@ -153,7 +153,7 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
             },
             modifier = Modifier.fillMaxWidth()
         )
-        TextAction(if (showRecovery) "Hide recovery" else "Forgot username or password?") { showRecovery = !showRecovery }
+        TextAction(if (showRecovery) "Hide recovery" else "Forgot username or password?", onClick = { showRecovery = !showRecovery })
         if (showRecovery) {
             SectionCard(title = "Recover with your mobile number") {
                 ZeusTextField(mobile, { mobile = it }, label = "Registered mobile number", modifier = Modifier.fillMaxWidth())
@@ -213,7 +213,7 @@ fun AccountProfileScreen(
     ) {
         SectionCard {
             AvatarPreview(profile = profile, onClick = { picker.launch("image/*") })
-            TextAction("Change profile photo") { picker.launch("image/*") }
+            TextAction("Change profile photo", onClick = { picker.launch("image/*") })
             ProfileFields(profile, { profile = it }, showUsername = false)
             Eyebrow("Username: ${profile.username}")
         }
@@ -232,14 +232,14 @@ fun AccountProfileScreen(
             onClick = { store.logout(); onLoggedOut() }
         )
         if (!confirmDelete) {
-            TextAction("Remove my profile and account") { confirmDelete = true }
+            TextAction("Remove my profile and account", onClick = { confirmDelete = true })
         } else {
             Eyebrow("This deletes your account and profile photo from this phone.")
             SecondaryButton(
                 label = "Yes, delete my account",
                 onClick = { store.deleteAccount(); onDeleted() }
             )
-            TextAction("Keep my account") { confirmDelete = false }
+            TextAction("Keep my account", onClick = { confirmDelete = false })
         }
     }
 }

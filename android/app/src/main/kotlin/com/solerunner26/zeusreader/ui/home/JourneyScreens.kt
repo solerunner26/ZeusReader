@@ -478,7 +478,7 @@ fun ProfileScreen(
             ZeusDivider()
             MenuRow(
                 if (mascotStore.hasSelected) "${mascotStore.displayName} · Tome-Keeper" else "Choose your Tome-Keeper",
-                icon = Icons.Rounded.Pets,
+                icon = Icons.Rounded.AutoAwesome,
                 value = if (mascotStore.hasSelected) "${mascotStore.sparkBalance()} Sparks" else null,
                 chevron = true,
                 onClick = onOpenMascot
@@ -486,7 +486,7 @@ fun ProfileScreen(
             ZeusDivider()
             MenuRow(
                 "My account",
-                icon = Icons.Rounded.ManageAccounts,
+                icon = Icons.Rounded.Person,
                 value = accountStore.profile().username.takeIf { it.isNotBlank() }?.let { "@$it" },
                 chevron = true,
                 onClick = onOpenAccount
