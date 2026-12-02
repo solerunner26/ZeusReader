@@ -355,3 +355,6 @@ class OnlineAcquisitionViewModel @Inject constructor(
         }
     }
 }
+
+private val TERMINAL_JOB_STATES = setOf("ReadyOnServer", "Failed", "NeedsBrowser", "Cancelled")
+private const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"
