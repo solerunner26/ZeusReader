@@ -43,7 +43,7 @@ class ServerSettings:
             d.strip().lower()
             for d in os.environ.get(
                 "ZEUS_ALLOWED_PROVIDER_DOMAINS",
-                "library.memoryoftheworld.org,memoryoftheworld.org,open-slum.org,openlibrary.org,covers.openlibrary.org",
+                "library.memoryoftheworld.org,memoryoftheworld.org,open-slum.org,openlibrary.org,covers.openlibrary.org,oceanofpdf.com,media.oceanofpdf.com",
             ).split(",")
             if d.strip()
         )

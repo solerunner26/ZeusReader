@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+from difflib import SequenceMatcher
 import socket
 import zipfile
 from dataclasses import asdict, dataclass
@@ -10,6 +12,7 @@ from typing import Protocol
 from urllib.parse import quote, urlparse
 
 import httpx
+from lxml import html as lh
 
 ZIP_MAGIC = b"PK\x03\x04"
 PDF_MAGIC = b"%PDF-"
@@ -288,3 +291,232 @@ def verification_to_dict(ver: DownloadVerification) -> dict:
     data = asdict(ver)
     data["file_path"] = str(ver.file_path)
     return data
+
+
+# ---------------------------------------------------------------------------
+# Shared search-quality helpers (used for every shadow-library source)
+# ---------------------------------------------------------------------------
+
+def normalize_search_text(value: str) -> str:
+    """Lowercase, drop punctuation, collapse whitespace for fuzzy matching."""
+    lowered = value.lower()
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", lowered)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def text_similarity(a: str, b: str) -> float:
+    """Blend of character-sequence ratio and token overlap, in [0, 1]."""
+    na, nb = normalize_search_text(a), normalize_search_text(b)
+    if not na or not nb:
+        return 0.0
+    seq = SequenceMatcher(None, na, nb).ratio()
+    tokens_a, tokens_b = set(na.split()), set(nb.split())
+    overlap = len(tokens_a & tokens_b) / max(1, len(tokens_a | tokens_b))
+    return 0.6 * seq + 0.4 * overlap
+
+
+def score_candidate(query: str, author: str, candidate: "EditionCandidate") -> float:
+    """Rank a result for a (possibly mistyped) title + optional author."""
+    title_score = text_similarity(query, candidate.title)
+    if not author.strip():
+        return title_score
+    author_score = max(
+        (text_similarity(author, a) for a in candidate.authors),
+        default=0.0,
+    )
+    return 0.72 * title_score + 0.28 * author_score
+
+
+def query_variants(query: str, author: str = "") -> list[tuple[str, str]]:
+    """Deterministic local corrections tried when the first search is weak.
+
+    No AI needed: handle 'Title by Author', stray punctuation, duplicated
+    words and 'Author, Title' orderings. AI correction (server Ollama /
+    Cloudflare Workers AI) is attempted separately by the API layer.
+    """
+    variants: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(q: str, a: str) -> None:
+        key = (normalize_search_text(q), normalize_search_text(a))
+        if key[0] and key not in seen:
+            seen.add(key)
+            variants.append((q.strip(), a.strip()))
+
+    raw = query.strip()
+    by_split = re.split(r"\s+by\s+", raw, flags=re.IGNORECASE)
+    if len(by_split) == 2 and not author:
+        add(by_split[0], by_split[1])
+    if "," in raw and not author:
+        left, right = raw.split(",", 1)
+        add(right, left)  # "Herbert, Dune" -> title=Dune, author=Herbert
+    deduped = " ".join(dict.fromkeys(normalize_search_text(raw).split()))
+    add(deduped, author)
+    add(re.sub(r"[^A-Za-z0-9\s]", " ", raw), author)
+    return variants
+
+
+class OceanOfPdfConnector:
+    """Connector for Ocean of PDF (oceanofpdf.com), a WordPress shadow library.
+
+    Search is `/?s=<title author>`; each result links to a book page under
+    `/authors/<author>/pdf-epub-<slug>-download.../`. The book page either
+    exposes direct file links (usually media.oceanofpdf.com) or gates the
+    download behind an interactive button, in which case the candidate is
+    flagged ``needs_browser`` so the app can offer "Continue in browser"
+    instead of failing with an HTML file masquerading as a book.
+    """
+
+    name = "Ocean of PDF"
+    base_url = "https://oceanofpdf.com"
+    capabilities = ProviderCapabilities(search=True, server_download=True, continue_in_browser=True)
+    _BOOK_HREF = re.compile(r"/authors/[^/]+/pdf-epub-.+-download", re.IGNORECASE)
+    _SIZE_RX = re.compile(r"(PDF|EPUB) File Size\s*:?\s*([\d.]+)\s*(KB|MB|GB)", re.IGNORECASE)
+
+    def __init__(self, timeout_s: float = 20.0, client: httpx.Client | None = None, max_resolve: int = 5) -> None:
+        self.timeout_s = timeout_s
+        self._client = client
+        self.max_resolve = max_resolve
+
+    # -- parsing (pure, fixture-testable) -----------------------------------
+    @staticmethod
+    def _clean_title(raw: str) -> tuple[str, list[str]]:
+        formats = [m.lower() for m in re.findall(r"\[(PDF|EPUB)\]", raw, flags=re.IGNORECASE)]
+        title = re.sub(r"\[(PDF|EPUB)\]", "", raw, flags=re.IGNORECASE)
+        title = re.sub(r"\s+Download\s*$", "", title.strip(), flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", title).strip(), formats
+
+    @classmethod
+    def parse_search_page(cls, raw_html: str, base_url: str = "https://oceanofpdf.com") -> list[dict]:
+        doc = lh.fromstring(raw_html)
+        out: list[dict] = []
+        seen: set[str] = set()
+        for anchor in doc.xpath("//a[@href]"):
+            href = str(anchor.get("href") or "").split("#")[0]
+            if not cls._BOOK_HREF.search(href) or href in seen:
+                continue
+            seen.add(href)
+            title, formats = cls._clean_title(" ".join(anchor.itertext()))
+            if not title:
+                continue
+            container = anchor
+            ancestors = list(anchor.iterancestors())
+            for ancestor in ancestors:
+                if ancestor.tag == "article":
+                    container = ancestor
+                    break
+            else:
+                for ancestor in ancestors:
+                    cls = str(ancestor.get("class") or "")
+                    if "entry-content" in cls or "post" in cls:
+                        container = ancestor
+                        break
+            lines = [
+                str(el.text).strip()
+                for el in container.iter()
+                if el.text and str(el.text).strip()
+            ]
+            author_m = next((re.match(r"Author:\s*(.+)", ln) for ln in lines if ln.startswith("Author:")), None)
+            lang_m = next((re.match(r"Language:\s*(.+)", ln) for ln in lines if ln.startswith("Language:")), None)
+            out.append(
+                {
+                    "title": title,
+                    "authors": [author_m.group(1).strip()] if author_m else [],
+                    "language": lang_m.group(1).strip() if lang_m else "",
+                    "formats": formats or ["epub", "pdf"],
+                    "page_url": href if href.startswith("http") else f"{base_url.rstrip('/')}{href}",
+                }
+            )
+        return out
+
+    @classmethod
+    def parse_book_page(cls, raw_html: str, page_url: str) -> dict[str, str]:
+        """Map format -> direct file URL from a book page (empty when gated)."""
+        doc = lh.fromstring(raw_html)
+        found: dict[str, str] = {}
+        for anchor in doc.xpath("//a[@href]"):
+            href = str(anchor.get("href") or "").strip()
+            path = href.split("?")[0].lower()
+            fmt = "epub" if path.endswith(".epub") else "pdf" if path.endswith(".pdf") else ""
+            if fmt and fmt not in found:
+                found[fmt] = href
+        return found
+
+    @classmethod
+    def parse_book_sizes(cls, raw_html: str) -> dict[str, int]:
+        # File sizes sit inside <strong> tags in the page markup, so match
+        # against the flattened text, not the raw HTML.
+        text = lh.fromstring(raw_html).text_content()
+        sizes: dict[str, int] = {}
+        for fmt, value, unit in cls._SIZE_RX.findall(text):
+            factor = {"kb": 1024, "mb": 1024**2, "gb": 1024**3}[unit.lower()]
+            sizes[fmt.lower()] = int(float(value) * factor)
+        return sizes
+
+    # -- network -------------------------------------------------------------
+    def _get(self, url: str, client: httpx.Client | None) -> str:
+        if client is not None:
+            resp = client.get(url)
+            resp.raise_for_status()
+            return resp.text
+        owned = self._client or httpx.Client(
+            follow_redirects=True,
+            timeout=self.timeout_s,
+            headers={"User-Agent": "ZeusReader/1.0"},
+        )
+        try:
+            resp = owned.get(url)
+            resp.raise_for_status()
+            return resp.text
+        finally:
+            if self._client is None:
+                owned.close()
+
+    def search(self, query: str, author: str = "", client: httpx.Client | None = None) -> list[EditionCandidate]:
+        q = f"{query.strip()} {author.strip()}".strip()
+        search_html = self._get(f"{self.base_url}/?s={quote(q, safe='')}", client)
+        hits = self.parse_search_page(search_html, base_url=self.base_url)
+        candidates: list[EditionCandidate] = []
+        for idx, hit in enumerate(hits[:8]):
+            direct: dict[str, str] = {}
+            sizes: dict[str, int] = {}
+            if idx < self.max_resolve:
+                try:
+                    page_html = self._get(hit["page_url"], client)
+                    direct = self.parse_book_page(page_html, hit["page_url"])
+                    sizes = self.parse_book_sizes(page_html)
+                except Exception:
+                    direct, sizes = {}, {}
+            if direct:
+                for fmt, url in direct.items():
+                    candidates.append(
+                        EditionCandidate(
+                            source=self.name,
+                            title=hit["title"],
+                            authors=hit["authors"],
+                            language=hit["language"],
+                            year="",
+                            format=fmt,
+                            byte_size=sizes.get(fmt),
+                            download_url=url,
+                            needs_browser=False,
+                        )
+                    )
+            else:
+                # Download is gated behind the book page: hand the page to
+                # the browser flow instead of pretending it is a file.
+                for fmt in hit["formats"]:
+                    candidates.append(
+                        EditionCandidate(
+                            source=self.name,
+                            title=hit["title"],
+                            authors=hit["authors"],
+                            language=hit["language"],
+                            year="",
+                            format=fmt,
+                            byte_size=sizes.get(fmt),
+                            download_url=hit["page_url"],
+                            needs_browser=True,
+                        )
+                    )
+        return candidates

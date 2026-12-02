@@ -104,17 +104,28 @@ class OnlineAcquisitionViewModel @Inject constructor(
         val state = _uiState.value
         val q = state.query.trim()
         if (q.isBlank()) return
+        // "Dune by Frank Herbert" / "Dune, Frank Herbert" -> title + author,
+        // so backends can rank by both and AI-correct both when mistyped.
+        val (title, author) = splitTitleAuthor(q)
         viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true, statusMessage = null) }
-            serverClient.searchOnline(state.serverUrl, state.pairingToken, q)
+            serverClient.searchOnline(state.serverUrl, state.pairingToken, title, author)
                 .onSuccess { resp ->
                     val formatRank = mapOf("pdf" to 0, "epub" to 1, "mobi" to 2, "azw3" to 3)
-                    val sorted = resp.results.sortedBy { formatRank[it.format.lowercase()] ?: 99 }
+                    val sorted = resp.results.sortedWith(
+                        compareByDescending<OnlineSearchResultDto> { it.score }
+                            .thenBy { formatRank[it.format.lowercase()] ?: 99 }
+                    )
+                    val corrected = resp.corrected_query.trim()
                     _uiState.update {
                         it.copy(
                             isSearching = false,
                             searchResults = sorted,
-                            statusMessage = resp.warnings.firstOrNull()
+                            statusMessage = when {
+                                corrected.isNotBlank() && !corrected.equals(q, ignoreCase = true) ->
+                                    "Showing results for '$corrected'"
+                                else -> resp.warnings.firstOrNull()
+                            }
                         )
                     }
                 }
@@ -325,9 +336,22 @@ class OnlineAcquisitionViewModel @Inject constructor(
             s.copy(transfers = s.transfers.map { if (it.job_id == job.job_id) job else it })
         }
     }
+
+    companion object {
+        /**
+         * Split a free-form search into (title, author):
+         * "Dune by Frank Herbert" -> ("Dune", "Frank Herbert");
+         * anything else stays a plain title search.
+         */
+        internal fun splitTitleAuthor(raw: String): Pair<String, String> {
+            val trimmed = raw.trim()
+            val byIdx = trimmed.indexOf(" by ", ignoreCase = true)
+            if (byIdx > 0) {
+                val title = trimmed.substring(0, byIdx).trim()
+                val author = trimmed.substring(byIdx + 4).trim()
+                if (title.isNotBlank() && author.isNotBlank()) return title to author
+            }
+            return trimmed to ""
+        }
+    }
 }
-
-private val TERMINAL_JOB_STATES = setOf("ReadyOnServer", "Failed", "NeedsBrowser", "Cancelled")
-
-/** Public default that shipped in older builds; never a valid credential. */
-private const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"

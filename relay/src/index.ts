@@ -6,6 +6,8 @@ import {
   readBodyWithCap,
   sanitizeFormat,
   validateDownloadUrl,
+  scoreCandidate,
+  queryVariants,
 } from "./validate";
 
 export interface Env {
@@ -114,6 +116,7 @@ async function fetchSlumStatus(env: Env): Promise<Record<string, unknown>> {
         { name: "Z-Library", host: "z-library.sk", role: "catalogue_search" },
         { name: "Sci-Hub", host: "sci-hub.ru", role: "catalogue_search" },
         { name: "Memory of the World", host: "library.memoryoftheworld.org", role: "catalogue_and_delivery" },
+        { name: "Ocean of PDF", host: "oceanofpdf.com", role: "catalogue_and_delivery" },
       ];
       const lowerHtml = html.toLowerCase();
       const providers = known.map((p) => ({
@@ -229,6 +232,142 @@ async function searchGutendex(query: string): Promise<Array<Record<string, unkno
     }
   }
   return out;
+}
+
+
+/** Strip tags/entities from a small HTML fragment. */
+function stripTags(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Ocean of PDF (oceanofpdf.com): WordPress shadow library.
+ * Search is `/?s=<title author>`; results link to book pages under
+ * /authors/<author>/pdf-epub-<slug>-download.../. Book pages either expose
+ * direct file links or gate the download behind an interactive button --
+ * gated candidates point at the book page and are flagged needs_browser so
+ * the transfer flow offers "Continue in browser" instead of saving HTML.
+ */
+async function searchOceanOfPdf(query: string, author: string): Promise<Array<Record<string, unknown>>> {
+  const q = `${query} ${author}`.trim();
+  const resp = await fetch(`https://oceanofpdf.com/?s=${encodeURIComponent(q)}`, {
+    headers: { "User-Agent": "ZeusReader/1.0", Accept: "text/html" },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!resp.ok) return [];
+  const html = await resp.text();
+  interface Hit { title: string; authors: string[]; language: string; formats: string[]; pageUrl: string }
+  const hits: Hit[] = [];
+  const seen = new Set<string>();
+  const articleChunks = html.split(/<article/i);
+  for (const chunk of articleChunks) {
+    const m = chunk.match(/<a[^>]+href="(https:\/\/oceanofpdf\.com\/authors\/[^"]*-download[^"]*)"[^>]*>([\s\S]*?)<\/a>/i);
+    if (!m) continue;
+    const pageUrl = m[1].split("#")[0];
+    if (seen.has(pageUrl)) continue;
+    seen.add(pageUrl);
+    const rawTitle = stripTags(m[2]);
+    const formats = [...rawTitle.matchAll(/\[(PDF|EPUB)\]/gi)].map((x) => x[1].toLowerCase());
+    const title = rawTitle.replace(/\[(PDF|EPUB)\]/gi, "").replace(/\s+Download\s*$/i, "").trim();
+    if (!title) continue;
+    const text = stripTags(chunk);
+    const authorMatch = text.match(/Author:\s*([^\n]+?)(?:\s{2,}|Language:|Genre:|$)/);
+    const langMatch = text.match(/Language:\s*([^\n]+?)(?:\s{2,}|Genre:|$)/);
+    hits.push({
+      title,
+      authors: authorMatch ? [authorMatch[1].trim()] : [],
+      language: langMatch ? langMatch[1].trim() : "",
+      formats: formats.length ? [...new Set(formats)] : ["epub", "pdf"],
+      pageUrl,
+    });
+    if (hits.length >= 8) break;
+  }
+
+  const out: Array<Record<string, unknown>> = [];
+  for (const [idx, hit] of hits.entries()) {
+    let direct = new Map<string, string>();
+    if (idx < 5) {
+      try {
+        const page = await fetch(hit.pageUrl, {
+          headers: { "User-Agent": "ZeusReader/1.0", Accept: "text/html" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (page.ok) {
+          const pageHtml = await page.text();
+          for (const a of pageHtml.matchAll(/<a[^>]+href="([^"]+)"[^>]*>/gi)) {
+            const href = a[1];
+            const path = href.split("?")[0].toLowerCase();
+            const fmt = path.endsWith(".epub") ? "epub" : path.endsWith(".pdf") ? "pdf" : "";
+            if (fmt && !direct.has(fmt)) direct.set(fmt, href);
+          }
+        }
+      } catch {
+        direct = new Map();
+      }
+    }
+    if (direct.size) {
+      for (const [fmt, url] of direct) {
+        out.push({
+          source: "Ocean of PDF",
+          title: hit.title,
+          authors: hit.authors,
+          language: hit.language,
+          year: "",
+          format: fmt,
+          byte_size: null,
+          download_url: url,
+          needs_browser: false,
+          idempotency_key: `ocean:${hit.pageUrl}:${fmt}`,
+        });
+      }
+    } else {
+      for (const fmt of hit.formats) {
+        out.push({
+          source: "Ocean of PDF",
+          title: hit.title,
+          authors: hit.authors,
+          language: hit.language,
+          year: "",
+          format: fmt,
+          byte_size: null,
+          download_url: hit.pageUrl,
+          needs_browser: true,
+          idempotency_key: `ocean:${hit.pageUrl}:${fmt}`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Ask Cloudflare Workers AI (server-side) to fix a mistyped title/author. */
+async function correctQueryWithAi(
+  env: Env,
+  query: string,
+  author: string
+): Promise<{ q: string; author: string } | null> {
+  const prompt =
+    "A user typed a possibly misspelled book search. Reply with ONLY a JSON object " +
+    '{"title": "Correct Title", "author": "Correct Author"} fixing spelling. ' +
+    `Typed title: ${JSON.stringify(query)}. Typed author: ${JSON.stringify(author)}.`;
+  const reply = await runWorkersAi(env, prompt);
+  if (!reply) return null;
+  const match = reply.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(match[0]) as { title?: unknown; author?: unknown };
+    const title = String(parsed.title || "").trim();
+    if (!title) return null;
+    return { q: title, author: String(parsed.author || "").trim() };
+  } catch {
+    return null;
+  }
 }
 
 async function runWorkersAi(env: Env, prompt: string): Promise<string> {
@@ -364,21 +503,54 @@ export default {
 
     if (path === "/v1/search" && req.method === "GET") {
       const q = (url.searchParams.get("q") || "").trim();
+      const author = (url.searchParams.get("author") || "").trim();
       if (!q) return jsonResponse({ query: "", results: [], warnings: ["Empty query"] });
       const warnings: string[] = [];
-      const [motwRes, gutRes] = await Promise.allSettled([searchMotw(q), searchGutendex(q)]);
-      const results: Array<Record<string, unknown>> = [];
-      if (motwRes.status === "fulfilled") results.push(...motwRes.value);
-      else warnings.push("Memory of the World timed out or unreachable");
-      if (gutRes.status === "fulfilled") results.push(...gutRes.value);
-      else warnings.push("Gutendex timed out");
-      const formatOrder: Record<string, number> = { pdf: 0, epub: 1, mobi: 2, azw3: 3 };
-      results.sort((a, b) => {
-        const fa = formatOrder[String(a.format || "").toLowerCase()] ?? 99;
-        const fb = formatOrder[String(b.format || "").toLowerCase()] ?? 99;
-        return fa - fb;
-      });
-      return jsonResponse({ query: q, results, warnings });
+
+      const runAll = async (query: string, auth: string) => {
+        const [motwRes, gutRes, oceanRes] = await Promise.allSettled([
+          searchMotw(`${query} ${auth}`.trim()),
+          searchGutendex(`${query} ${auth}`.trim()),
+          searchOceanOfPdf(query, auth),
+        ]);
+        const all: Array<Record<string, unknown>> = [];
+        if (motwRes.status === "fulfilled") all.push(...motwRes.value);
+        else warnings.push("Memory of the World timed out or unreachable");
+        if (gutRes.status === "fulfilled") all.push(...gutRes.value);
+        else warnings.push("Gutendex timed out");
+        if (oceanRes.status === "fulfilled") all.push(...oceanRes.value);
+        else warnings.push("Ocean of PDF timed out or unreachable");
+        return all
+          .map((r) => ({ ...r, score: Number(scoreCandidate(query, auth, r).toFixed(3)) }))
+          .sort((a, b) => Number(b.score) - Number(a.score));
+      };
+
+      let results = await runAll(q, author);
+      let correctedQuery: string | null = null;
+      const best = results.length ? Number(results[0].score) : 0;
+      if (best < 0.45) {
+        // Mistyped title/author: ask the server-side AI (Cloudflare Workers
+        // AI) for a correction, then deterministic local variants. Only
+        // adopt a correction when it actually finds a better match.
+        const corrections: Array<{ q: string; author: string }> = [];
+        const aiFix = await correctQueryWithAi(env, q, author).catch(() => null);
+        if (aiFix) corrections.push(aiFix);
+        corrections.push(...queryVariants(q, author));
+        let bestScore = best;
+        for (const corr of corrections) {
+          if (corr.q === q && corr.author === author) continue;
+          const alt = await runAll(corr.q, corr.author);
+          const altBest = alt.length ? Number(alt[0].score) : 0;
+          if (altBest > bestScore) {
+            bestScore = altBest;
+            results = alt;
+            correctedQuery = corr.author ? `${corr.q} by ${corr.author}` : corr.q;
+            if (altBest >= 0.45) break;
+          }
+        }
+        if (correctedQuery) warnings.unshift(`Showing results for '${correctedQuery}'`);
+      }
+      return jsonResponse({ query: q, author, corrected_query: correctedQuery, warnings, results: results.slice(0, 30) });
     }
 
     if (path === "/v1/transfers" && req.method === "POST") {

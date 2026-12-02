@@ -165,7 +165,7 @@ fun OnlineAcquisitionScreen(
                     ZeusTextField(
                         value = state.query,
                         onValueChange = viewModel::updateQuery,
-                        placeholder = "Book title, author or ISBN",
+                        placeholder = "Title by Author — e.g. Dune by Frank Herbert",
                         leadingIcon = Icons.Rounded.Search,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { search() }),

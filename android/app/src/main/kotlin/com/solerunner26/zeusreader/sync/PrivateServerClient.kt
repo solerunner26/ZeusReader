@@ -97,14 +97,20 @@ data class OnlineSearchResultDto(
     val download_url: String,
     // The Python server originally omitted this field; default keeps both
     // backends parseable (the server now sends it too — see docs/api-contract.md).
-    val idempotency_key: String = ""
+    val idempotency_key: String = "",
+    /** Fuzzy title/author match score in [0,1] from the backend ranker. */
+    val score: Double = 0.0,
+    /** True when the provider gates the file behind its book page (browser handoff). */
+    val needs_browser: Boolean = false
 )
 
 @Serializable
 data class OnlineSearchResponseDto(
     val query: String,
     val results: List<OnlineSearchResultDto> = emptyList(),
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    /** Non-blank when the backend corrected a mistyped title/author. */
+    val corrected_query: String = ""
 )
 
 @Serializable
@@ -203,11 +209,21 @@ class PrivateServerClient @Inject constructor() {
             }
         }
 
-    suspend fun searchOnline(baseUrl: String, token: String, query: String): Result<OnlineSearchResponseDto> =
+    suspend fun searchOnline(
+        baseUrl: String,
+        token: String,
+        query: String,
+        author: String = ""
+    ): Result<OnlineSearchResponseDto> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-                val conn = openConnection("${baseUrl.trimEnd('/')}/v1/search?q=$encoded", "GET", token)
+                val authorParam = if (author.isNotBlank()) {
+                    "&author=" + java.net.URLEncoder.encode(author, "UTF-8")
+                } else {
+                    ""
+                }
+                val conn = openConnection("${baseUrl.trimEnd('/')}/v1/search?q=$encoded$authorParam", "GET", token)
                 try {
                     val code = conn.responseCode
                     if (code !in 200..299) error("Search failed with HTTP $code")

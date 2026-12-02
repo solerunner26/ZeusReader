@@ -57,7 +57,7 @@ def classify_domain_role(provider_name: str, host: str) -> DomainRole:
     normalized_host = host.lower().strip()
     provider_lower = provider_name.lower()
 
-    if "memoryoftheworld.org" in normalized_host:
+    if "memoryoftheworld.org" in normalized_host or "oceanofpdf.com" in normalized_host:
         return "catalogue_and_delivery"
     if any(rx.match(normalized_host) for rx in _FILE_DELIVERY_HOST_PATTERNS):
         return "file_delivery"

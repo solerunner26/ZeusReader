@@ -144,3 +144,83 @@ export function checkMagic(bytes: Uint8Array, format: string): { ok: boolean; re
       return { ok: true };
   }
 }
+
+/** Lowercase, drop punctuation, collapse whitespace for fuzzy matching. */
+export function normalizeSearchText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function bigramDice(a: string, b: string): number {
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) grams.set(a.slice(i, i + 2), (grams.get(a.slice(i, i + 2)) || 0) + 1);
+  let hits = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const g = b.slice(i, i + 2);
+    const n = grams.get(g) || 0;
+    if (n > 0) {
+      hits++;
+      grams.set(g, n - 1);
+    }
+  }
+  return (2 * hits) / (a.length - 1 + (b.length - 1));
+}
+
+/** Fuzzy similarity in [0,1]: bigram Dice blended with token overlap. */
+export function textSimilarity(a: string, b: string): number {
+  const na = normalizeSearchText(a);
+  const nb = normalizeSearchText(b);
+  if (!na || !nb) return 0;
+  const seq = bigramDice(na, nb);
+  const ta = new Set(na.split(" "));
+  const tb = new Set(nb.split(" "));
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  const overlap = inter / Math.max(1, new Set([...ta, ...tb]).size);
+  return 0.6 * seq + 0.4 * overlap;
+}
+
+/** Rank score for one search result against a (possibly mistyped) title + author. */
+export function scoreCandidate(
+  query: string,
+  author: string,
+  candidate: { title?: unknown; authors?: unknown }
+): number {
+  const titleScore = textSimilarity(query, String(candidate.title || ""));
+  if (!author.trim()) return titleScore;
+  const authors = Array.isArray(candidate.authors) ? candidate.authors.map(String) : [];
+  const authorScore = authors.length ? Math.max(...authors.map((a) => textSimilarity(author, a))) : 0;
+  return 0.72 * titleScore + 0.28 * authorScore;
+}
+
+/**
+ * Deterministic local corrections tried when the first search is weak:
+ * "Title by Author" splits, "Author, Title" order, punctuation/dup cleanup.
+ * AI correction (Workers AI) is attempted separately by the caller.
+ */
+export function queryVariants(query: string, author = ""): Array<{ q: string; author: string }> {
+  const out: Array<{ q: string; author: string }> = [];
+  const seen = new Set<string>();
+  const add = (q: string, a: string) => {
+    const key = `${normalizeSearchText(q)}|${normalizeSearchText(a)}`;
+    if (normalizeSearchText(q) && !seen.has(key)) {
+      seen.add(key);
+      out.push({ q: q.trim(), author: a.trim() });
+    }
+  };
+  const raw = query.trim();
+  const bySplit = raw.split(/\s+by\s+/i);
+  if (bySplit.length === 2 && !author) add(bySplit[0], bySplit[1]);
+  if (raw.includes(",") && !author) {
+    const [left, right] = raw.split(",", 2);
+    add(right, left);
+  }
+  add([...new Set(normalizeSearchText(raw).split(" "))].join(" "), author);
+  add(raw.replace(/[^A-Za-z0-9\s]/g, " "), author);
+  return out;
+}

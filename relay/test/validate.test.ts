@@ -7,6 +7,10 @@ import {
   readBodyWithCap,
   sanitizeFormat,
   validateDownloadUrl,
+  normalizeSearchText,
+  textSimilarity,
+  scoreCandidate,
+  queryVariants,
 } from "../src/validate";
 
 describe("pairing token handling", () => {
@@ -97,5 +101,25 @@ describe("readBodyWithCap", () => {
   it("rejects on content-length alone", async () => {
     const resp = new Response(new Uint8Array(4), { headers: { "content-length": "9999" } });
     expect(await readBodyWithCap(resp, 10)).toBeNull();
+  });
+});
+
+describe("fuzzy book search", () => {
+  it("normalizes punctuation and case", () => {
+    expect(normalizeSearchText("  Dune: Part-Two! ")).toBe("dune part two");
+  });
+
+  it("scores exact matches highest and tolerates typos", () => {
+    const good = { title: "Dune", authors: ["Frank Herbert"] };
+    const wrongAuthor = { title: "Dune: The Battle of Corrin", authors: ["Brian Herbert"] };
+    expect(scoreCandidate("Dune", "Frank Herbert", good)).toBeGreaterThan(
+      scoreCandidate("Dune", "Frank Herbert", wrongAuthor)
+    );
+    expect(scoreCandidate("Dunne", "Frank Herbrt", good)).toBeGreaterThan(0.45);
+    expect(textSimilarity("Dune", "Dune")).toBe(1);
+  });
+
+  it("splits 'Title by Author' into a correction variant", () => {
+    expect(queryVariants("Dune by Frank Herbert")).toContainEqual({ q: "Dune", author: "Frank Herbert" });
   });
 });

@@ -20,6 +20,17 @@ class PrivateServerClientDtoTest {
     }
 
     @Test
+    fun `search response parses correction score and browser flag`() {
+        val decoded = json.decodeFromString(
+            OnlineSearchResponseDto.serializer(),
+            """{"query":"Dunne","corrected_query":"Dune by Frank Herbert","results":[{"source":"Ocean of PDF","title":"Dune","format":"epub","download_url":"https://media.oceanofpdf.com/d.epub","score":0.93,"needs_browser":false}]}"""
+        )
+        assertEquals("Dune by Frank Herbert", decoded.corrected_query)
+        assertEquals(0.93, decoded.results.single().score, 0.001)
+        assertEquals(false, decoded.results.single().needs_browser)
+    }
+
+    @Test
     fun `sync response parses conflicts warnings and paging cursor`() {
         val decoded = json.decodeFromString(
             SyncResponseDto.serializer(),

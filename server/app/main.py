@@ -22,7 +22,14 @@ from app.auth import verify_pairing_token
 from app.config import ServerSettings
 from app.converter import OfflineLegacyConverter
 from app.db import ServerDatabase
-from spike.provider import MemoryOfTheWorldConnector, validate_magic_bytes_and_container
+from spike.provider import (
+    EditionCandidate,
+    MemoryOfTheWorldConnector,
+    OceanOfPdfConnector,
+    query_variants,
+    score_candidate,
+    validate_magic_bytes_and_container,
+)
 from spike.slum_status import fetch_slum_status
 
 
@@ -189,16 +196,78 @@ def create_app(
     @app.get("/v1/search")
     def search_books(
         q: str = Query(min_length=1),
+        author: str = Query(default="", max_length=200),
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
-        connector = MemoryOfTheWorldConnector()
-        if http_client_factory is not None:
-            with http_client_factory() as client:
-                results = connector.search(q, client=client)
-        else:
-            results = connector.search(q)
+        """Search every shadow-library connector, rank by fuzzy title/author
+        match, and -- when the (possibly mistyped) query matches nothing --
+        retry with a corrected query (local AI when enabled, otherwise
+        deterministic local variants)."""
+
+        def run_all(query: str, auth: str, client: httpx.Client | None) -> tuple[list[EditionCandidate], list[str]]:
+            found: list[EditionCandidate] = []
+            warns: list[str] = []
+            combined = f"{query} {auth}".strip()
+            try:
+                motw = MemoryOfTheWorldConnector()
+                found.extend(motw.search(combined, client=client) if client is not None else motw.search(combined))
+            except Exception:
+                warns.append("Memory of the World timed out or unreachable")
+            try:
+                ocean = OceanOfPdfConnector()
+                found.extend(ocean.search(query, auth, client=client))
+            except Exception:
+                warns.append("Ocean of PDF timed out or unreachable")
+            return found, warns
+
+        def ranked(query: str, auth: str, items: list[EditionCandidate]) -> list[tuple[float, EditionCandidate]]:
+            scored = [(score_candidate(query, auth, item), item) for item in items]
+            scored.sort(key=lambda pair: pair[0], reverse=True)
+            return scored
+
+        client_cm = http_client_factory() if http_client_factory is not None else None
+        try:
+            client = client_cm.__enter__() if client_cm is not None else None
+            try:
+                candidates, warnings = run_all(q, author, client)
+                scored = ranked(q, author, candidates)
+                corrected_query: str | None = None
+
+                best = scored[0][0] if scored else 0.0
+                if best < 0.45:
+                    corrections: list[tuple[str, str]] = []
+                    if cfg.ai_enabled:
+                        ai_fix = OllamaClient(cfg).correct_query(q, author)
+                        if ai_fix is not None:
+                            corrections.append(ai_fix)
+                    corrections.extend(query_variants(q, author))
+                    seen_corr: set[tuple[str, str]] = set()
+                    for corr_q, corr_a in corrections:
+                        key = (corr_q.lower(), corr_a.lower())
+                        if key in seen_corr or (corr_q == q and corr_a == author):
+                            continue
+                        seen_corr.add(key)
+                        alt, _ = run_all(corr_q, corr_a, client)
+                        alt_scored = ranked(corr_q, corr_a, alt)
+                        if alt_scored and alt_scored[0][0] > best:
+                            best = alt_scored[0][0]
+                            scored = alt_scored
+                            corrected_query = f"{corr_q} by {corr_a}".strip() if corr_a else corr_q
+                            if best >= 0.45:
+                                break
+                    if corrected_query:
+                        warnings.insert(0, f"Showing results for '{corrected_query}'")
+            finally:
+                if client_cm is not None:
+                    client_cm.__exit__(None, None, None)
+        except Exception as exc:  # search must degrade, never 500 the reader
+            candidates, warnings, scored, corrected_query = [], [f"Search failed: {exc}"[:200]], [], None
+
         return {
             "query": q,
+            "author": author,
+            "corrected_query": corrected_query,
+            "warnings": warnings,
             "results": [
                 {
                     "source": r.source,
@@ -209,12 +278,14 @@ def create_app(
                     "format": r.format,
                     "byte_size": r.byte_size,
                     "download_url": r.download_url,
+                    "needs_browser": r.needs_browser,
+                    "score": round(score, 3),
                     # Stable key shared with the relay contract (docs/api-contract.md).
                     "idempotency_key": "server:"
                     + hashlib.sha256(r.download_url.encode("utf-8")).hexdigest()[:24]
                     + f":{r.format.lower()}",
                 }
-                for r in results
+                for score, r in scored[:30]
             ],
         }
 
@@ -383,7 +454,10 @@ def create_app(
                 ),
             )
 
-        _execute_transfer(job_id)
+        # Return 202 immediately and download in the background; clients poll
+        # GET /v1/transfers/{job_id}. Running this synchronously made real
+        # shadow-library downloads die on the phone's read timeout.
+        _run_transfer_async(job_id)
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM transfer_jobs WHERE job_id = ?", (job_id,)).fetchone()
             return _row_to_job(row)

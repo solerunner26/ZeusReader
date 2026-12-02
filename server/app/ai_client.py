@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+
 import httpx
 
 from app.config import ServerSettings
@@ -38,6 +40,39 @@ class OllamaClient:
             f"Context note for '{book_title}': {passage_text[:160]}",
             f"{self.settings.ollama_instruct_model} (fallback)",
         )
+
+    def correct_query(self, query: str, author: str = "") -> tuple[str, str] | None:
+        """Ask the local model to fix a mistyped book search.
+
+        Returns (corrected_title, corrected_author) or None when the model is
+        unavailable or its answer is not usable JSON. Never fabricates a
+        correction on failure -- callers fall back to deterministic fuzzy
+        variants instead.
+        """
+        prompt = (
+            "A user typed a possibly misspelled book search. "
+            "Reply with ONLY a JSON object like "
+            '{"title": "Correct Title", "author": "Correct Author"}. '
+            "Fix spelling of the book title and author name. "
+            f"Typed title: {query!r}. Typed author: {author!r}."
+        )
+        reply = self.generate(self.settings.ollama_instruct_model, prompt)
+        if not reply:
+            return None
+        match = re.search(r"\{.*\}", reply, flags=re.DOTALL)
+        if not match:
+            return None
+        try:
+            parsed = json.loads(match.group(0))
+        except Exception:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        title = str(parsed.get("title") or "").strip()
+        corr_author = str(parsed.get("author") or "").strip()
+        if not title:
+            return None
+        return title, corr_author
 
     def suggest_tags(self, book_title: str, passage_text: str) -> tuple[list[str], str]:
         prompt = (

@@ -19,9 +19,24 @@ The relay additionally reports `runtime` and `token_configured`.
 
 ## Search
 
-`GET /v1/search?q=<query>`
+`GET /v1/search?q=<title>&author=<author>` (`author` optional)
 
-Each result contains `source`, `title`, `authors`, `language`, `year`, `format`, `byte_size`, `download_url`, and a stable non-empty `idempotency_key`. Responses contain `query`, `results`, and `warnings`.
+Sources: Memory of the World, Ocean of PDF (`oceanofpdf.com`, direct files via
+`media.oceanofpdf.com`), and — on the relay — Project Gutenberg (Gutendex).
+Each result contains `source`, `title`, `authors`, `language`, `year`, `format`,
+`byte_size`, `download_url`, a stable non-empty `idempotency_key`, a fuzzy
+`score` in [0,1], and `needs_browser` (true when the provider gates the file
+behind its book page; the transfer then ends in `NeedsBrowser` with a
+`browser_url` instead of saving an HTML page as a book).
+
+Results are ranked by fuzzy title/author similarity, so mistyped queries still
+surface the right book. When nothing matches well, the backend retries with a
+corrected query — Cloudflare Workers AI on the relay, the local Ollama model
+on the FastAPI server when `ZEUS_AI_ENABLED=1`, otherwise deterministic local
+variants ("Title by Author" splits, punctuation cleanup). A used correction is
+reported as `corrected_query` plus a `Showing results for '...'` warning.
+Responses contain `query`, `author`, `corrected_query`, `results`, and
+`warnings`.
 
 ## Transfers
 

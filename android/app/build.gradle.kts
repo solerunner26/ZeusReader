@@ -15,8 +15,8 @@ android {
         applicationId = "com.solerunner26.zeusreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.11.2-private"
+        versionCode = 15
+        versionName = "0.11.3-private"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
