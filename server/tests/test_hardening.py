@@ -177,3 +177,26 @@ def test_epub_bytes_fixture_is_valid_zip() -> None:
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("mimetype", "application/epub+zip")
     assert buf.getvalue()[:2] == b"PK"
+
+
+def test_api_docs_are_hidden_by_default(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+
+
+def test_security_headers_on_every_response(tmp_path: Path) -> None:
+    client = _client(tmp_path)
+    for res in (client.get("/health", headers=HEADERS), client.get("/health")):
+        assert res.headers["X-Content-Type-Options"] == "nosniff"
+        assert res.headers["X-Frame-Options"] == "DENY"
+        assert res.headers["Cache-Control"] == "no-store"
+        assert "access-control-allow-origin" not in res.headers
+
+
+def test_rate_limit_returns_429(tmp_path: Path) -> None:
+    settings = ServerSettings(pairing_token="secret-token", data_dir=tmp_path, rate_limit_per_minute=3)
+    client = TestClient(create_app(settings=settings))
+    codes = [client.get("/health", headers=HEADERS).status_code for _ in range(5)]
+    assert codes[:3] == [200, 200, 200]
+    assert codes[3] == 429

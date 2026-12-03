@@ -13,8 +13,8 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.ai_client import OllamaClient
@@ -37,6 +37,16 @@ from spike.slum_status import fetch_slum_status
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 MAX_BACKUP_BYTES = 100 * 1024 * 1024
 MAX_REDIRECTS = 5
+#: Upper bound on corrected-query retries per search; each retry hits every connector.
+MAX_SEARCH_CORRECTIONS = 3
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
 ALLOWED_TRANSFER_FORMATS = {
     "EPUB", "PDF", "MOBI", "AZW", "AZW3", "KF8", "TXT", "HTML", "HTM", "CBZ", "CBR", "DOC", "DOCX",
 }
@@ -111,6 +121,30 @@ def _dir_size_bytes(path: Path) -> int:
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
+class _RateLimiter:
+    """Fixed one-minute window per client key; thread-safe and memory-bounded."""
+
+    def __init__(self, per_minute: int) -> None:
+        self.per_minute = per_minute
+        self._lock = threading.Lock()
+        self._hits: dict[str, tuple[int, int]] = {}
+
+    def allow(self, key: str) -> tuple[bool, int]:
+        if self.per_minute <= 0:
+            return True, 0
+        window = int(time.time() // 60)
+        with self._lock:
+            if len(self._hits) > 10_000:
+                self._hits = {k: v for k, v in self._hits.items() if v[0] == window}
+            start, count = self._hits.get(key, (window, 0))
+            if start != window:
+                start, count = window, 0
+            count += 1
+            self._hits[key] = (start, count)
+            retry_after = 60 - int(time.time() % 60)
+            return count <= self.per_minute, retry_after
+
+
 def create_app(
     settings: ServerSettings | None = None,
     http_client_factory: Any | None = None,
@@ -123,7 +157,31 @@ def create_app(
     db = ServerDatabase(cfg.db_path)
     db.recover_interrupted_transfers()
 
-    app = FastAPI(title="ZeusReader Private Server", version=cfg.api_version)
+    app = FastAPI(
+        title="ZeusReader Private Server",
+        version=cfg.api_version,
+        docs_url="/docs" if cfg.expose_docs else None,
+        redoc_url="/redoc" if cfg.expose_docs else None,
+        openapi_url="/openapi.json" if cfg.expose_docs else None,
+    )
+    limiter = _RateLimiter(cfg.rate_limit_per_minute)
+    transfer_slots = threading.BoundedSemaphore(max(1, cfg.max_concurrent_transfers))
+
+    @app.middleware("http")
+    async def _guard(request: Request, call_next: Any) -> Any:
+        client_key = request.client.host if request.client else "unknown"
+        allowed, retry_after = limiter.allow(client_key)
+        if not allowed:
+            response = JSONResponse(
+                {"detail": "Too many requests, slow down."},
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+            )
+        else:
+            response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
     def require_token(
         authorization: str | None = Header(default=None),
@@ -195,7 +253,7 @@ def create_app(
 
     @app.get("/v1/search")
     def search_books(
-        q: str = Query(min_length=1),
+        q: str = Query(min_length=1, max_length=300),
         author: str = Query(default="", max_length=200),
         _: str = Depends(require_token),
     ) -> dict[str, Any]:
@@ -246,6 +304,8 @@ def create_app(
                         key = (corr_q.lower(), corr_a.lower())
                         if key in seen_corr or (corr_q == q and corr_a == author):
                             continue
+                        if len(seen_corr) >= MAX_SEARCH_CORRECTIONS:
+                            break
                         seen_corr.add(key)
                         alt, _ = run_all(corr_q, corr_a, client)
                         alt_scored = ranked(corr_q, corr_a, alt)
@@ -408,8 +468,14 @@ def create_app(
             if _job_state(job_id) != "Cancelled":
                 _set_job(job_id, state="Failed", error_message=str(exc)[:500])
 
+    def _run_transfer_limited(job_id: str) -> None:
+        # Bound how many downloads run at once so a burst of requests can't exhaust
+        # sockets, disk bandwidth or threads; waiting jobs stay in their queued state.
+        with transfer_slots:
+            _execute_transfer(job_id)
+
     def _run_transfer_async(job_id: str) -> None:
-        threading.Thread(target=_execute_transfer, args=(job_id,), daemon=True, name=f"transfer-{job_id[:8]}").start()
+        threading.Thread(target=_run_transfer_limited, args=(job_id,), daemon=True, name=f"transfer-{job_id[:8]}").start()
 
     @app.post("/v1/transfers", response_model=TransferJobResponse, status_code=status.HTTP_202_ACCEPTED)
     def create_transfer(

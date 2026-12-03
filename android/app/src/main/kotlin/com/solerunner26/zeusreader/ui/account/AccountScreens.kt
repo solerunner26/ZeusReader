@@ -186,7 +186,9 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                     onLoggedIn()
                 } else {
                     isError = true
-                    message = "Wrong username or password. Try again, or use recovery below."
+                    val wait = store.lockedForSeconds()
+                    message = if (wait > 0) "Too many wrong tries. Please wait $wait seconds, or use recovery below."
+                    else "Wrong username or password. Try again, or use recovery below."
                 }
             },
             modifier = Modifier.fillMaxWidth()

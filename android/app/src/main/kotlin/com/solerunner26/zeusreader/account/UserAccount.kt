@@ -2,7 +2,6 @@ package com.solerunner26.zeusreader.account
 
 import android.content.Context
 import java.io.File
-import java.security.MessageDigest
 
 /** Simple on-device user profile (single reader per phone, by design). */
 data class UserProfile(
@@ -23,7 +22,8 @@ enum class AuthState { NEED_REGISTER, NEED_LOGIN, READY }
 /**
  * Local account store: registration, login session, password reset via the
  * registered mobile number, forgot-username lookup, profile edit and account
- * deletion. Passwords are stored only as salted SHA-256 hashes.
+ * deletion. Passwords are stored only as PBKDF2-HMAC-SHA256 hashes with a random salt
+ * ([PasswordHasher]); repeated wrong passwords lock login for a short time.
  */
 class UserAccountStore(context: Context) {
     private val appContext = context.applicationContext
@@ -57,7 +57,7 @@ class UserAccountStore(context: Context) {
             .putString(KEY_MOBILE, profile.mobile.filter { it.isDigit() })
             .putString(KEY_EDUCATION, profile.education.trim())
             .putString(KEY_USERNAME, profile.username.trim())
-            .putString(KEY_HASH, hash(profile.username.trim(), password))
+            .putString(KEY_HASH, PasswordHasher.hash(password))
             .putString(KEY_AVATAR, profile.avatarPath)
             .putBoolean(KEY_LOGGED_IN, true)
             .apply()
@@ -65,11 +65,31 @@ class UserAccountStore(context: Context) {
     }
 
     fun login(username: String, password: String): Boolean {
+        if (lockedForSeconds() > 0) return false
         val storedUser = prefs.getString(KEY_USERNAME, null) ?: return false
-        if (!storedUser.equals(username.trim(), ignoreCase = true)) return false
-        val ok = prefs.getString(KEY_HASH, "") == hash(storedUser, password)
-        if (ok) prefs.edit().putBoolean(KEY_LOGGED_IN, true).apply()
-        return ok
+        val stored = prefs.getString(KEY_HASH, "") ?: ""
+        val ok = storedUser.equals(username.trim(), ignoreCase = true) && PasswordHasher.verify(password, stored, storedUser)
+        if (!ok) {
+            val fails = prefs.getInt(KEY_FAILS, 0) + 1
+            val edit = prefs.edit().putInt(KEY_FAILS, fails)
+            // Slow down guessing: 30 s after 5 misses, doubling up to 15 min.
+            if (fails >= MAX_FAILS) {
+                val lockMs = (LOCK_BASE_MS shl (fails - MAX_FAILS).coerceAtMost(5)).coerceAtMost(LOCK_MAX_MS)
+                edit.putLong(KEY_LOCK_UNTIL, System.currentTimeMillis() + lockMs)
+            }
+            edit.apply()
+            return false
+        }
+        val edit = prefs.edit().putBoolean(KEY_LOGGED_IN, true).putInt(KEY_FAILS, 0).remove(KEY_LOCK_UNTIL)
+        if (PasswordHasher.needsUpgrade(stored)) edit.putString(KEY_HASH, PasswordHasher.hash(password))
+        edit.apply()
+        return true
+    }
+
+    /** Seconds until login is allowed again after too many wrong passwords (0 = not locked). */
+    fun lockedForSeconds(): Int {
+        val left = prefs.getLong(KEY_LOCK_UNTIL, 0L) - System.currentTimeMillis()
+        return if (left > 0) ((left + 999) / 1000).toInt() else 0
     }
 
     fun logout() {
@@ -89,7 +109,7 @@ class UserAccountStore(context: Context) {
         val storedUser = prefs.getString(KEY_USERNAME, null) ?: return "No account found."
         if (!storedUser.equals(username.trim(), ignoreCase = true)) return "Username does not match our records."
         if (findUsernameByMobile(mobile) == null) return "Mobile number does not match our records."
-        prefs.edit().putString(KEY_HASH, hash(storedUser, newPassword)).apply()
+        prefs.edit().putString(KEY_HASH, PasswordHasher.hash(newPassword)).putInt(KEY_FAILS, 0).remove(KEY_LOCK_UNTIL).apply()
         return null
     }
 
@@ -129,13 +149,12 @@ class UserAccountStore(context: Context) {
         return null
     }
 
-    private fun hash(username: String, password: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val bytes = digest.digest(("zeus:" + username.lowercase() + ":" + password).toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
-
     private companion object {
+        const val KEY_FAILS = "login_failures"
+        const val KEY_LOCK_UNTIL = "login_locked_until"
+        const val MAX_FAILS = 5
+        const val LOCK_BASE_MS = 30_000L
+        const val LOCK_MAX_MS = 15 * 60_000L
         const val PREFS = "zeus_user_account"
         const val KEY_FIRST = "first_name"
         const val KEY_LAST = "last_name"
@@ -149,12 +168,39 @@ class UserAccountStore(context: Context) {
     }
 }
 
-/** Copy a picked image into app storage and return its stable path. */
-fun saveAvatarImage(context: Context, uri: android.net.Uri): String? = runCatching {
+/** Largest avatar accepted (bytes); bigger picks are refused instead of filling storage. */
+const val MAX_AVATAR_BYTES = 8L * 1024 * 1024
+
+/**
+ * Copy a picked image into app storage and return its stable path. Only real images up to
+ * [MAX_AVATAR_BYTES] are kept; the copy goes to a temp file first so a bad pick never replaces the
+ * current avatar.
+ */
+fun saveAvatarImage(context: Context, uri: android.net.Uri): String? {
     val dir = File(context.filesDir, "profile").apply { mkdirs() }
     val file = File(dir, "avatar.jpg")
-    context.contentResolver.openInputStream(uri)?.use { input ->
-        file.outputStream().use { out -> input.copyTo(out) }
-    } ?: return null
-    file.absolutePath
-}.getOrNull()
+    val tmp = File(dir, "avatar.tmp")
+    val result = runCatching {
+        var copied = 0L
+        val input = context.contentResolver.openInputStream(uri) ?: error("Unreadable image")
+        input.use { src ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = src.read(buf)
+                    if (n < 0) break
+                    copied += n
+                    if (copied > MAX_AVATAR_BYTES) error("Avatar too large")
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("Not an image")
+        if (!tmp.renameTo(file)) error("Could not save avatar")
+        file.absolutePath
+    }
+    if (result.isFailure && tmp.exists()) tmp.delete()
+    return result.getOrNull()
+}

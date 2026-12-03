@@ -4,6 +4,7 @@
 - Stormlight v4 (.agents/skills/stormlight-design, design/screens) is SUPERSEDED — do not use it for new work.
 
 ## Design checks
+- `.claude/skills/ui-ux-pro-max` (MIT, Next Level Builder) is installed: use `python3 -I .claude/skills/ui-ux-pro-max/scripts/search.py "<query>" --stack jetpack-compose` for Compose rules (stable keys in lazy lists, state hoisting, no emoji-as-icons). Sunset DESIGN.md still wins on look and feel.
 - `.claude/skills/modern-web-guidance` (GoogleChrome) is installed. The app is native Compose, so apply its platform-independent rules (accessibility, text scale, contrast, motion, dismiss). Last audit: `docs/DESIGN-AUDIT-modern-web-guidance-v0.11.1.md`.
 
 ## Token-efficient working (adapted from drona23/claude-token-efficient)
@@ -23,3 +24,7 @@
 - Text cleanup for Hindi/Gujarati PDFs: `text/IndicText.kt`. Book titles: `ui/library/BookMetadata.kt` (`BookDetailsStore`).
 - Quotes: `ui/passages/` — `QuoteRing`, `ArtCards` (share designs), `QuoteCards` (sharing).
 - Boundaries: SLUM connector / `relay/` / `sync/` / `data/` belong to Antigravity — change only with the owner's OK.
+
+## Security
+- Server: API docs off unless `ZEUS_EXPOSE_DOCS=1`; per-IP limit `ZEUS_RATE_LIMIT_PER_MIN` (default 120); `ZEUS_MAX_CONCURRENT_TRANSFERS` (3). Relay: no CORS unless `ALLOWED_ORIGINS`; `RATE_LIMIT_PER_MIN`; headers in `relay/src/security.ts`.
+- Account passwords: PBKDF2 via `account/PasswordHasher.kt` — never store or log plaintext.

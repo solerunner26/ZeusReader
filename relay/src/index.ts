@@ -9,6 +9,7 @@ import {
   scoreCandidate,
   queryVariants,
 } from "./validate";
+import { RateLimiter, clientKey, corsHeadersFor, parseAllowedOrigins, withEdgeHeaders } from "./security";
 
 export interface Env {
   DB: D1Database;
@@ -18,6 +19,10 @@ export interface Env {
   ZEUS_TOKEN?: string;
   GEMINI_API_KEY?: string;
   GROQ_API_KEY?: string;
+  /** Comma-separated https origins allowed to call from a browser (default: none). */
+  ALLOWED_ORIGINS?: string;
+  /** Requests per client IP per minute (default 120; "0" disables). */
+  RATE_LIMIT_PER_MIN?: string;
 }
 
 interface TransferCreateBody {
@@ -42,11 +47,9 @@ interface SyncRecord {
   deleted_at_ms?: number | null;
 }
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization,Content-Type,X-Zeus-Token",
-};
+// CORS is applied per request in the exported fetch (opt-in allowlist, see ./security).
+const CORS_HEADERS: Record<string, string> = {};
+let limiter: RateLimiter | null = null;
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -476,9 +479,32 @@ async function processTransfer(env: Env, jobId: string): Promise<void> {
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const cors = corsHeadersFor(req.headers.get("Origin"), parseAllowedOrigins(env.ALLOWED_ORIGINS));
     if (req.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return withEdgeHeaders(new Response(null, { status: 204 }), cors);
     }
+    if (!limiter) {
+      const per = Number.parseInt(env.RATE_LIMIT_PER_MIN ?? "120", 10);
+      limiter = new RateLimiter(Number.isFinite(per) ? per : 120);
+    }
+    const wait = limiter.check(clientKey(req));
+    if (wait > 0) {
+      return withEdgeHeaders(jsonResponse({ detail: "Too many requests, slow down." }, 429), {
+        ...cors,
+        "Retry-After": String(wait),
+      });
+    }
+    try {
+      return withEdgeHeaders(await handle(req, env, ctx), cors);
+    } catch {
+      // Never leak stack traces or internal messages to the caller.
+      return withEdgeHeaders(jsonResponse({ detail: "Internal error" }, 500), cors);
+    }
+  },
+};
+
+async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  {
     const url = new URL(req.url);
     const path = url.pathname;
 
@@ -857,5 +883,5 @@ export default {
     }
 
     return jsonResponse({ detail: "Not found" }, 404);
-  },
-};
+  }
+}

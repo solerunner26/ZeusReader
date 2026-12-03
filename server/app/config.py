@@ -16,6 +16,14 @@ def _env_bool(name: str, default: str) -> bool:
     return os.environ.get(name, default).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
 def _env_quota_bytes() -> int:
     """Parse ZEUS_STORAGE_QUOTA_BYTES, falling back to the default on bad input."""
     raw = os.environ.get("ZEUS_STORAGE_QUOTA_BYTES", "").strip()
@@ -65,6 +73,13 @@ class ServerSettings:
         default_factory=lambda: os.environ.get("ZEUS_OLLAMA_INSTRUCT_MODEL", "qwen2.5:7b-instruct")
     )
     storage_quota_bytes: int = field(default_factory=_env_quota_bytes)
+    # Interactive API docs (/docs, /redoc, /openapi.json) map every endpoint for an attacker,
+    # so they are off unless explicitly enabled for local development.
+    expose_docs: bool = field(default_factory=lambda: _env_bool("ZEUS_EXPOSE_DOCS", "false"))
+    # Requests per client IP per minute before 429 (0 disables the limiter).
+    rate_limit_per_minute: int = field(default_factory=lambda: _env_int("ZEUS_RATE_LIMIT_PER_MIN", 120))
+    # Downloads that may run at the same time; extra jobs wait in Queued.
+    max_concurrent_transfers: int = field(default_factory=lambda: _env_int("ZEUS_MAX_CONCURRENT_TRANSFERS", 3))
     api_version: str = "1.0"
     min_supported_client_api: str = "1.0"
 
