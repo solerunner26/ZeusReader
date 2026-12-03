@@ -210,7 +210,7 @@ class GitHubAppUpdater @Inject constructor(
     companion object {
         private const val PREFS_NAME = "zeus_app_update_checks"
         private const val KEY_LAST_CHECK_MS = "last_check_ms"
-        private const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private const val AUTO_CHECK_INTERVAL_MS = 3L * 60L * 60L * 1000L
         const val LATEST_RELEASE_API = "https://api.github.com/repos/solerunner26/ZeusReader/releases/latest"
         private val json = Json { ignoreUnknownKeys = true }
 

@@ -33,16 +33,27 @@ class AppUpdateViewModel @Inject constructor(
     val uiState: StateFlow<AppUpdateUiState> = _uiState.asStateFlow()
 
     init {
-        // Opening Settings should not hit GitHub on every app start.
+        onAppVisible()
+    }
+
+    /**
+     * Called at start and every time the app comes back to the foreground (Android keeps the
+     * process alive for days, so a start-only check could miss releases). Throttled to one
+     * successful check per few hours; a failed check (offline, timeout) is retried next time.
+     */
+    fun onAppVisible() {
+        val s = _uiState.value
+        if (s.isChecking || s.isDownloading || s.availableUpdate != null) return
         if (updater.shouldAutoCheck()) checkNow(silentIfUpToDate = true)
     }
 
     fun checkNow(silentIfUpToDate: Boolean = false) {
-        updater.recordUpdateCheck()
+        if (_uiState.value.isChecking) return
+        _uiState.update { it.copy(isChecking = true, statusMessage = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isChecking = true, statusMessage = null) }
             updater.checkForUpdate(BuildConfig.VERSION_NAME)
                 .onSuccess { info ->
+                    updater.recordUpdateCheck()
                     _uiState.update {
                         it.copy(
                             isChecking = false,

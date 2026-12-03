@@ -156,7 +156,10 @@ fun MainNavigation(
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     val statsVm: StatsViewModel = hiltViewModel()
     val stats by statsVm.uiState.collectAsStateWithLifecycle()
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { statsVm.refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        statsVm.refresh()
+        updateViewModel.onAppVisible()
+    }
 
     @Suppress("UNUSED_VARIABLE")
     val darkTheme = when (uiConfig.appTheme) {

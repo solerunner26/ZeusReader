@@ -18,6 +18,9 @@ android {
         versionCode = 18
         versionName = "0.13.1-private"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Phones only: dropping the x86/x86_64 emulator libraries roughly halves the APK
+        // (MuPDF, ML Kit translate and OCR ship ~70 MB of native code per ABI pair).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     // One fixed signing key for every build (this machine, Antigravity's PC and the GitHub release workflow).
