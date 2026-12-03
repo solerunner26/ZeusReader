@@ -67,6 +67,7 @@ object ZeusSizes {
     val mascotMedium = 104.dp
     val trophy = 150.dp
     val stage = 250.dp
+    val navCenter = 56.dp
     val ring = 150.dp
     val ringStroke = 14.dp
     val ringSmall = 62.dp

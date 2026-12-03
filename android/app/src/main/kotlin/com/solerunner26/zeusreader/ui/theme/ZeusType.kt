@@ -41,6 +41,8 @@ object ZeusType {
     )
 
     val hero = ui(54, 56, FontWeight.ExtraBold, -2.4f)
+    /** Tome-Keeper stage glyph: the companion is the hero of its screen. */
+    val mascot = ui(118, 124, FontWeight.Normal)
     val display = ui(30, 36, FontWeight.ExtraBold, -0.9f)
     val title = ui(24, 30, FontWeight.ExtraBold, -0.7f)
     val headline = ui(17, 22, FontWeight.ExtraBold, -0.3f)

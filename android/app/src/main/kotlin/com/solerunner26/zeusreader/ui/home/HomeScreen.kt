@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -39,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +51,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solerunner26.zeusreader.data.local.LibraryBookSummary
+import com.solerunner26.zeusreader.mascot.MascotCatalog
+import com.solerunner26.zeusreader.mascot.MascotStore
 import com.solerunner26.zeusreader.ui.components.Avatar
 import com.solerunner26.zeusreader.ui.components.BoltMascot
 import com.solerunner26.zeusreader.ui.components.BookCover
@@ -112,6 +116,7 @@ fun HomeScreen(
     onOpenProfile: () -> Unit = onOpenSettings,
     onOpenStreak: () -> Unit = onOpenStats,
     onOpenActivity: () -> Unit = onOpenStats,
+    onOpenMascot: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val libState by libraryViewModel.uiState.collectAsStateWithLifecycle()
@@ -132,6 +137,7 @@ fun HomeScreen(
         onOpenPrepareOffline = onOpenPrepareOffline,
         onOpenProfile = onOpenProfile,
         onOpenActivity = onOpenActivity,
+        onOpenMascot = onOpenMascot,
         onOpenCalendar = onOpenStats,
         modifier = modifier
     )
@@ -152,7 +158,8 @@ internal fun HomeContent(
     onOpenProfile: () -> Unit,
     onOpenActivity: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenCalendar: () -> Unit = onOpenStreak
+    onOpenCalendar: () -> Unit = onOpenStreak,
+    onOpenMascot: () -> Unit = {}
 ) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
@@ -162,6 +169,7 @@ internal fun HomeContent(
     val shelf = remember(books, continueBook) {
         books.filter { it.editionId != continueBook?.editionId }.sortedByDescending { it.updatedAtEpochMs }.take(12)
     }
+    val context = LocalContext.current
     val greeting = remember { greetingFor(LocalTime.now().hour) }
     val name = stats.displayName
 
@@ -232,6 +240,45 @@ internal fun HomeContent(
                     onClick = onOpenVocab,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+
+        item(key = "tomekeeper") {
+            val mascot = remember { MascotStore(context) }
+            val species = MascotCatalog.speciesById(mascot.speciesId)
+            ZeusCard(modifier = Modifier.fillMaxWidth().staggerIn(4), onClick = onOpenMascot) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
+                    Box(
+                        Modifier
+                            .size(ZeusSizes.avatar)
+                            .clip(ZeusShapes.circle)
+                            .background(c.glow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (mascot.hasSelected) species.emoji else "🥚", style = type.headline)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
+                        Text(
+                            if (mascot.hasSelected) mascot.displayName else "Meet your Tome-Keeper",
+                            style = type.label,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (mascot.hasSelected) {
+                                "${species.name} · ${mascot.stage().label} · ${mascot.sparkBalance()} Sparks — reading grows your companion"
+                            } else {
+                                "Choose a mythical companion that evolves as you read"
+                            },
+                            style = type.caption,
+                            color = c.muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = c.accentInk, modifier = Modifier.size(ZeusSizes.iconMd))
+                }
             }
         }
 

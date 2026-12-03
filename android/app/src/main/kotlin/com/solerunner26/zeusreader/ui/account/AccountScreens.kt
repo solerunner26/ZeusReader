@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,7 @@ import com.solerunner26.zeusreader.account.UserAccountStore
 import com.solerunner26.zeusreader.account.UserProfile
 import com.solerunner26.zeusreader.account.saveAvatarImage
 import com.solerunner26.zeusreader.ui.components.Eyebrow
+import com.solerunner26.zeusreader.ui.components.GradientCard
 import com.solerunner26.zeusreader.ui.components.PrimaryButton
 import com.solerunner26.zeusreader.ui.components.SecondaryButton
 import com.solerunner26.zeusreader.ui.components.SectionCard
@@ -51,7 +53,12 @@ import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 private val EDUCATION_OPTIONS = listOf("School", "Diploma", "Graduate", "Post-Graduate", "Other")
 
 @Composable
-private fun AccountScaffold(title: String, subtitle: String, content: @Composable () -> Unit) {
+private fun AccountScaffold(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
+    val c = ZeusTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -60,10 +67,33 @@ private fun AccountScaffold(title: String, subtitle: String, content: @Composabl
             .padding(horizontal = ZeusSpacing.gutter, vertical = ZeusSpacing.xl),
         verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)
     ) {
-        Eyebrow("ZeusReader account")
-        Text(title, style = ZeusTheme.type.display, color = ZeusTheme.colors.ink)
-        Text(subtitle, style = ZeusTheme.type.caption, color = ZeusTheme.colors.muted)
+        GradientCard(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(ZeusSpacing.xl)) {
+            Column(verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+                Eyebrow("ZeusReader account", color = c.onAccent)
+                Text(title, style = ZeusTheme.type.display, color = c.onAccent)
+                Text(subtitle, style = ZeusTheme.type.body, color = c.onAccent.copy(alpha = 0.88f))
+            }
+        }
         content()
+    }
+}
+
+/** Inline success/error banner instead of loose floating text. */
+@Composable
+private fun AccountBanner(text: String, isError: Boolean) {
+    val c = ZeusTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(ZeusShapes.card)
+            .background(if (isError) c.roseTint else c.tint)
+            .padding(horizontal = ZeusSpacing.cardPadding, vertical = ZeusSpacing.md)
+    ) {
+        Text(
+            text,
+            style = ZeusTheme.type.body,
+            color = if (isError) c.rose else c.accentInk
+        )
     }
 }
 
@@ -100,17 +130,20 @@ fun RegisterScreen(onRegistered: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     AccountScaffold(
         title = "Create your account",
-        subtitle = "One quick form and you are ready to read. Everything stays on this phone."
+        subtitle = "One quick form and you are ready to read. Everything stays private on this phone."
     ) {
-        SectionCard {
-            ProfileFields(profile, { profile = it })
+        SectionCard(title = "About you") {
+            ProfileFields(profile, { profile = it }, showUsername = false)
+        }
+        SectionCard(title = "Your login") {
+            ZeusTextField(profile.username, { profile = profile.copy(username = it) }, label = "Choose a username", modifier = Modifier.fillMaxWidth())
             ZeusTextField(
                 password, { password = it }, label = "Password (min 6 characters)",
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        error?.let { Text(it, style = ZeusTheme.type.caption, color = ZeusTheme.colors.rose) }
+        error?.let { AccountBanner(it, isError = true) }
         PrimaryButton(
             label = "Register & start reading",
             onClick = {
@@ -132,11 +165,12 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
     var newPassword by remember { mutableStateOf("") }
     var showRecovery by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
     AccountScaffold(
         title = "Welcome back",
         subtitle = "Log in with the username and password you registered with."
     ) {
-        SectionCard {
+        SectionCard(title = "Log in") {
             ZeusTextField(username, { username = it }, label = "Username", modifier = Modifier.fillMaxWidth())
             ZeusTextField(
                 password, { password = it }, label = "Password",
@@ -144,16 +178,23 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        message?.let { Text(it, style = ZeusTheme.type.caption, color = ZeusTheme.colors.muted) }
+        message?.let { AccountBanner(it, isError = isError) }
         PrimaryButton(
             label = "Log in",
             onClick = {
-                if (store.login(username, password)) onLoggedIn()
-                else message = "Wrong username or password. Try again, or use recovery below."
+                if (store.login(username, password)) {
+                    onLoggedIn()
+                } else {
+                    isError = true
+                    message = "Wrong username or password. Try again, or use recovery below."
+                }
             },
             modifier = Modifier.fillMaxWidth()
         )
-        TextAction(if (showRecovery) "Hide recovery" else "Forgot username or password?", onClick = { showRecovery = !showRecovery })
+        TextAction(
+            if (showRecovery) "Hide recovery" else "Forgot username or password?",
+            onClick = { showRecovery = !showRecovery }
+        )
         if (showRecovery) {
             SectionCard(title = "Recover with your mobile number") {
                 ZeusTextField(mobile, { mobile = it }, label = "Registered mobile number", modifier = Modifier.fillMaxWidth())
@@ -161,10 +202,12 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                     label = "Find my username",
                     onClick = {
                         val found = store.findUsernameByMobile(mobile)
+                        isError = found == null
                         message = if (found != null) "Your username is: $found" else "No account matches that mobile number."
                         if (found != null) username = found
                     },
-                    icon = Icons.Rounded.Person
+                    icon = Icons.Rounded.Person,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 ZeusTextField(
                     newPassword, { newPassword = it }, label = "New password",
@@ -175,9 +218,11 @@ fun LoginScreen(onLoggedIn: () -> Unit) {
                     label = "Reset password",
                     onClick = {
                         val err = store.resetPassword(username, mobile, newPassword)
+                        isError = err != null
                         message = err ?: "Password reset. You can log in now."
                         if (err == null) password = newPassword
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -194,15 +239,19 @@ fun AccountProfileScreen(
     val store = remember { UserAccountStore(context) }
     var profile by remember { mutableStateOf(store.profile()) }
     var message by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    val c = ZeusTheme.colors
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val path = saveAvatarImage(context, uri)
             if (path != null) {
                 store.setAvatarPath(path)
                 profile = profile.copy(avatarPath = path)
+                isError = false
                 message = "Profile photo updated."
             } else {
+                isError = true
                 message = "Could not save that image. Please try another one."
             }
         }
@@ -212,34 +261,60 @@ fun AccountProfileScreen(
         subtitle = "Edit your details, change your photo, or manage your account."
     ) {
         SectionCard {
-            AvatarPreview(profile = profile, onClick = { picker.launch("image/*") })
-            TextAction("Change profile photo", onClick = { picker.launch("image/*") })
-            ProfileFields(profile, { profile = it }, showUsername = false)
-            Eyebrow("Username: ${profile.username}")
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+            ) {
+                AvatarPreview(profile = profile, onClick = { picker.launch("image/*") })
+                Text(profile.displayName, style = ZeusTheme.type.headline, color = c.ink)
+                if (profile.username.isNotBlank()) {
+                    Text("@${profile.username}", style = ZeusTheme.type.caption, color = c.muted)
+                }
+                TextAction("Change profile photo", onClick = { picker.launch("image/*") })
+            }
         }
-        message?.let { Text(it, style = ZeusTheme.type.caption, color = ZeusTheme.colors.muted) }
+        SectionCard(title = "Registration details") {
+            ProfileFields(profile, { profile = it }, showUsername = false)
+        }
+        message?.let { AccountBanner(it, isError = isError) }
         PrimaryButton(
             label = "Save changes",
             onClick = {
                 val err = store.updateProfile(profile)
+                isError = err != null
                 message = err ?: "Saved."
             },
             modifier = Modifier.fillMaxWidth()
         )
-        SecondaryButton(label = "Back", onClick = onBack)
-        SecondaryButton(
-            label = "Log out",
-            onClick = { store.logout(); onLoggedOut() }
-        )
-        if (!confirmDelete) {
-            TextAction("Remove my profile and account", onClick = { confirmDelete = true })
-        } else {
-            Eyebrow("This deletes your account and profile photo from this phone.")
+        SectionCard(title = "Account actions") {
+            SecondaryButton(label = "Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
             SecondaryButton(
-                label = "Yes, delete my account",
-                onClick = { store.deleteAccount(); onDeleted() }
+                label = "Log out",
+                onClick = { store.logout(); onLoggedOut() },
+                modifier = Modifier.fillMaxWidth()
             )
-            TextAction("Keep my account", onClick = { confirmDelete = false })
+            if (!confirmDelete) {
+                SecondaryButton(
+                    label = "Remove my profile and account",
+                    onClick = { confirmDelete = true },
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Text(
+                    "This deletes your account and profile photo from this phone. Your books stay in the library.",
+                    style = ZeusTheme.type.caption,
+                    color = c.rose
+                )
+                SecondaryButton(
+                    label = "Yes, delete my account",
+                    onClick = { store.deleteAccount(); onDeleted() },
+                    danger = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextAction("Keep my account", onClick = { confirmDelete = false })
+            }
         }
     }
 }

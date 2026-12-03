@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -253,7 +254,8 @@ fun MainNavigation(
                         onOpenSettings = { backStack.add(SettingsRoute) },
                         onOpenProfile = { goTab(ProfileRoute) },
                         onOpenStreak = { backStack.add(StreakRoute) },
-                        onOpenActivity = { backStack.add(ActivityRoute) }
+                        onOpenActivity = { backStack.add(ActivityRoute) },
+                        onOpenMascot = { goTab(MascotRoute) }
                     )
                 }
 
@@ -422,9 +424,10 @@ private val tabs = listOf(
 )
 
 /**
- * Five-slot nav bar: Home, Library, raised glowing Tome-Keeper center slot
- * (labelled with the companion's name or "My Mascot", live emoji avatar with
- * a golden daily-goal progress ring), Words, Me.
+ * Five-slot nav bar: Home, Library, raised glowing Tome-Keeper centre slot
+ * (labelled with the companion's name or "My Mascot", live mini avatar with a
+ * golden daily-goal progress ring), Words, Me. Slots share width evenly and
+ * the active tab gets a filled pill behind its icon.
  */
 @Composable
 private fun ZeusBottomNavBar(
@@ -455,7 +458,7 @@ private fun ZeusBottomNavBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             tabs.take(2).forEach { tab ->
-                BottomTabButton(tab, currentTop) { onSelect(tab.route) }
+                BottomTabButton(tab, currentTop, Modifier.weight(1f)) { onSelect(tab.route) }
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -466,9 +469,15 @@ private fun ZeusBottomNavBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(ZeusSizes.iconBox + ZeusSpacing.sm)
+                        .size(ZeusSizes.navCenter)
+                        .shadow(ZeusSizes.shadowLift, ZeusShapes.circle, ambientColor = c.glow, spotColor = c.glow)
                         .clip(ZeusShapes.circle)
-                        .background(if (centerSelected) c.accent else c.glow),
+                        .background(if (centerSelected) c.accent else c.card)
+                        .border(
+                            ZeusSpacing.selectedBorderWidth,
+                            if (centerSelected) c.accent else c.glow,
+                            ZeusShapes.circle
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     androidx.compose.material3.CircularProgressIndicator(
@@ -479,45 +488,54 @@ private fun ZeusBottomNavBar(
                     )
                     Text(
                         if (mascot.hasSelected) species.emoji else "🥚",
-                        style = ZeusTheme.type.headline
+                        style = ZeusTheme.type.title
                     )
                 }
                 Text(
                     if (mascot.hasSelected) mascot.displayName.take(12) else "My Mascot",
-                    style = ZeusTheme.type.tiny,
-                    color = if (centerSelected) c.ink else c.muted,
+                    style = ZeusTheme.type.caption,
+                    color = if (centerSelected) c.accentInk else c.muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             tabs.drop(2).forEach { tab ->
-                BottomTabButton(tab, currentTop) { onSelect(tab.route) }
+                BottomTabButton(tab, currentTop, Modifier.weight(1f)) { onSelect(tab.route) }
             }
         }
     }
 }
 
 @Composable
-private fun BottomTabButton(tab: Tab, currentTop: Any?, onSelect: () -> Unit) {
+private fun BottomTabButton(tab: Tab, currentTop: Any?, modifier: Modifier = Modifier, onSelect: () -> Unit) {
     val c = ZeusTheme.colors
     val selected = currentTop == tab.route
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .testTag("nav_tab_" + tab.label.lowercase())
             .clickable { onSelect() }
-            .padding(horizontal = ZeusSpacing.sm, vertical = ZeusSpacing.xs)
+            .padding(vertical = ZeusSpacing.xxs)
     ) {
-        Icon(
-            if (selected) tab.iconSelected else tab.icon,
-            contentDescription = tab.label,
-            tint = if (selected) c.accentInk else c.muted,
-            modifier = Modifier.size(ZeusSizes.iconLg)
-        )
+        Box(
+            modifier = Modifier
+                .width(ZeusSizes.navPillWidth)
+                .height(ZeusSizes.navPillHeight)
+                .clip(ZeusShapes.pill)
+                .background(if (selected) c.tint else c.canvas.copy(alpha = 0f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (selected) tab.iconSelected else tab.icon,
+                contentDescription = tab.label,
+                tint = if (selected) c.accentInk else c.muted,
+                modifier = Modifier.size(ZeusSizes.iconLg)
+            )
+        }
         Text(
             tab.label,
-            style = ZeusTheme.type.tiny,
-            color = if (selected) c.ink else c.muted,
+            style = ZeusTheme.type.caption,
+            color = if (selected) c.accentInk else c.muted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

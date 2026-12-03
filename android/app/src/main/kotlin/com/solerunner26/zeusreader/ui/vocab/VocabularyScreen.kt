@@ -212,16 +212,23 @@ internal fun VocabularyContent(
             ScreenTitle("Words", subtitle = "${due.size} due today · ${words.size} saved", modifier = Modifier.weight(1f))
             FlameArtifact(ZeusSizes.artifactSmall)
         }
-        // Words used to feel useless because there was no progress loop.
-        // Now the header shows today's goal, mastery and review progress.
+        // A visible progress loop: how much of the vault is mastered, and
+        // how many words are waiting today.
         val mastered = words.count { it.intervalDays >= 7 }
-        Row(
+        Column(
             Modifier.fillMaxWidth().padding(horizontal = ZeusSpacing.gutter),
-            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
+            verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)
         ) {
-            Eyebrow("Today: ${due.size} to review", accent = true)
-            Eyebrow("Mastered: $mastered", accent = false)
-            Eyebrow("Total: ${words.size}", accent = false)
+            ProgressBar(progress = if (words.isEmpty()) 0f else mastered.toFloat() / words.size)
+            Text(
+                when {
+                    due.isNotEmpty() -> "${due.size} word${if (due.size == 1) "" else "s"} to review today · $mastered of ${words.size} mastered"
+                    words.isNotEmpty() -> "All caught up · $mastered of ${words.size} words mastered"
+                    else -> "Words you save while reading will grow here"
+                },
+                style = ZeusTheme.type.caption,
+                color = ZeusTheme.colors.muted
+            )
         }
         ZeusSegmented(
             options = listOf("Quiz", "Flashcards", "Saved"),
