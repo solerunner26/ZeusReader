@@ -233,6 +233,7 @@ fun MainNavigation(
                 }
 
                 entry<HomeRoute> {
+                    com.solerunner26.zeusreader.notify.AskForReminderPermissionOnce()
                     val libVm: LibraryViewModel = hiltViewModel()
                     val passagesVm: PassagesViewModel = hiltViewModel()
                     LaunchedEffect(sharedImportUris) {

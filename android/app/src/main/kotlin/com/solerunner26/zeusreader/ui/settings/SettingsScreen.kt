@@ -204,6 +204,8 @@ internal fun SettingsScreenContent(
                 )
             }
 
+            com.solerunner26.zeusreader.notify.RemindersCard()
+
             SectionCard(title = "Reading") {
                 Text("Default page colour", style = type.label, color = c.ink)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
