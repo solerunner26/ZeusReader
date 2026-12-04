@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
@@ -147,7 +148,8 @@ fun OwlMascot(
     crop: Boolean = false,
     float: Boolean = true,
     showAura: Boolean = false,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    bookText: OwlBookText? = if (size >= BOOK_TEXT_MIN_SIZE) rememberTodayBookText() else null
 ) {
     val context = LocalContext.current
     val px = with(LocalDensity.current) { size.roundToPx() }
@@ -194,13 +196,14 @@ fun OwlMascot(
         Canvas(Modifier.fillMaxSize()) {
             if (showAura && !eink) drawAura(look.aura, auraPhase, crop)
             image?.let { drawOwl(it, crop, eink) }
+            if (bookText != null && "relic_book" in look.layers) drawBookPages(bookText, frame, crop)
         }
     }
 }
 
 /** Big interactive Bolt: drag to turn all the way round (with a fling), double-tap to face you. */
 @Composable
-fun OwlStage(look: OwlLook, modifier: Modifier = Modifier, autoTurn: Boolean = true) {
+fun OwlStage(look: OwlLook, modifier: Modifier = Modifier, autoTurn: Boolean = true, bookText: OwlBookText? = rememberTodayBookText()) {
     val context = LocalContext.current
     val reduce = ZeusTheme.reduceMotion
     val scope = rememberCoroutineScope()
@@ -280,6 +283,7 @@ fun OwlStage(look: OwlLook, modifier: Modifier = Modifier, autoTurn: Boolean = t
             if (look.aura == null) groundShadow()
             drawAura(look.aura, auraPhase, crop = false)
             shown?.let { drawOwl(it, crop = false, eink = false) }
+            if (bookText != null && "relic_book" in look.layers) drawBookPages(bookText, frame, crop = false)
         }
     }
 }
@@ -370,6 +374,84 @@ private fun DrawScope.drawAura(aura: String?, phase: Float, crop: Boolean) {
         }
     }
 }
+
+/** What Bolt's open book shows: today's reading progress. */
+data class OwlBookText(val percent: Int, val minutes: Int, val goal: Int)
+
+val BOOK_TEXT_MIN_SIZE = com.solerunner26.zeusreader.ui.theme.ZeusSizes.mascotLarge
+
+/** Today's minutes vs the daily goal, refreshed each time the owl appears. */
+@Composable
+fun rememberTodayBookText(): OwlBookText {
+    val context = LocalContext.current
+    return remember {
+        val minutes = com.solerunner26.zeusreader.ui.stats.ReadingTimeStore.minutesOn(context)
+        val goal = com.solerunner26.zeusreader.ui.stats.ReaderProfile(context).dailyGoalMinutes.coerceAtLeast(1)
+        OwlBookText(((minutes * 100) / goal).coerceIn(0, 999), minutes, goal)
+    }
+}
+
+/**
+ * Page corners of the open book (image fractions, TL TR BR BL) for the front frames, measured from the
+ * 3D scene so the text sits on the paper in perspective.
+ */
+private val BOOK_QUADS: Map<Int, Pair<FloatArray, FloatArray>> = mapOf(
+    0 to (floatArrayOf(0.3681f, 0.6516f, 0.4982f, 0.671f, 0.4981f, 0.8351f, 0.3617f, 0.8179f) to floatArrayOf(0.5018f, 0.671f, 0.6319f, 0.6516f, 0.6383f, 0.8179f, 0.5019f, 0.8351f)),
+    1 to (floatArrayOf(0.4079f, 0.6531f, 0.53f, 0.6708f, 0.548f, 0.8344f, 0.4206f, 0.8209f) to floatArrayOf(0.5335f, 0.6707f, 0.6665f, 0.6496f, 0.691f, 0.8134f, 0.5517f, 0.8343f)),
+    2 to (floatArrayOf(0.4516f, 0.654f, 0.5606f, 0.6701f, 0.5957f, 0.8323f, 0.4831f, 0.8223f) to floatArrayOf(0.5639f, 0.67f, 0.6946f, 0.6473f, 0.7355f, 0.8076f, 0.5992f, 0.8321f)),
+    34 to (floatArrayOf(0.3054f, 0.6473f, 0.4361f, 0.67f, 0.4008f, 0.8321f, 0.2645f, 0.8076f) to floatArrayOf(0.4394f, 0.6701f, 0.5484f, 0.654f, 0.5169f, 0.8223f, 0.4043f, 0.8323f)),
+    35 to (floatArrayOf(0.3335f, 0.6496f, 0.4665f, 0.6707f, 0.4483f, 0.8343f, 0.309f, 0.8134f) to floatArrayOf(0.47f, 0.6708f, 0.5921f, 0.6531f, 0.5794f, 0.8209f, 0.452f, 0.8344f))
+)
+
+/** Writes today's % on the left page and "12 / 20 min" with a little bar on the right page. */
+private fun DrawScope.drawBookPages(t: OwlBookText, frame: Int, crop: Boolean) {
+    val quads = BOOK_QUADS[frame] ?: return
+    val s = size.minDimension
+    val cx0 = (size.width - s) / 2f
+    val cy0 = (size.height - s) / 2f
+    val (ox, oy, k) = if (crop) Triple(cx0 - 0.12f / 0.76f * s, cy0 - 0.16f / 0.76f * s, s / 0.76f) else Triple(cx0, cy0, s)
+    val ink = ZeusPalette.charcoal.toArgbInt()
+    val accent = ZeusPalette.goldDeep.toArgbInt()
+    fun page(q: FloatArray, draw: (android.graphics.Canvas) -> Unit) {
+        val dst = FloatArray(8) { i -> if (i % 2 == 0) ox + q[i] * k else oy + q[i] * k }
+        val m = android.graphics.Matrix()
+        m.setPolyToPoly(floatArrayOf(0f, 0f, 100f, 0f, 100f, 130f, 0f, 130f), 0, dst, 0, 4)
+        drawContext.canvas.nativeCanvas.apply {
+            save()
+            concat(m)
+            draw(this)
+            restore()
+        }
+    }
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = android.graphics.Paint.Align.CENTER
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    page(quads.first) { c ->
+        paint.color = accent
+        paint.textSize = if (t.percent >= 100) 34f else 40f
+        c.drawText("${t.percent}%", 50f, 70f, paint)
+        paint.color = ink
+        paint.textSize = 15f
+        paint.typeface = android.graphics.Typeface.DEFAULT
+        c.drawText(if (t.percent >= 100) "goal done!" else "of today", 50f, 96f, paint)
+    }
+    page(quads.second) { c ->
+        paint.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        paint.color = ink
+        paint.textSize = 22f
+        c.drawText("${t.minutes}/${t.goal}", 50f, 56f, paint)
+        paint.typeface = android.graphics.Typeface.DEFAULT
+        paint.textSize = 15f
+        c.drawText("minutes", 50f, 78f, paint)
+        val bar = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = ink; alpha = 50 }
+        c.drawRoundRect(18f, 92f, 82f, 100f, 4f, 4f, bar)
+        bar.color = accent
+        c.drawRoundRect(18f, 92f, 18f + 64f * (t.percent.coerceAtMost(100) / 100f), 100f, 4f, 4f, bar)
+    }
+}
+
+private fun Color.toArgbInt(): Int = android.graphics.Color.argb((alpha * 255).roundToInt(), (red * 255).roundToInt(), (green * 255).roundToInt(), (blue * 255).roundToInt())
 
 /** Soft contact shadow under Bolt's feet so he stands on the card instead of floating. */
 private fun DrawScope.groundShadow() {

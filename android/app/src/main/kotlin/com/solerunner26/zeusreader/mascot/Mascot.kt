@@ -126,7 +126,21 @@ class MascotStore(context: Context) {
     fun todayMinutes(): Int = ReadingTimeStore.minutesOn(appContext)
 
     fun sparkBalance(): Int =
-        (sparksEarned(totalReadingMinutes(), activeDays()) - prefs.getInt(KEY_SPENT, 0)).coerceAtLeast(0)
+        (sparksEarned(totalReadingMinutes(), activeDays()) + prefs.getInt(KEY_BONUS, 0) - prefs.getInt(KEY_SPENT, 0)).coerceAtLeast(0)
+
+    /** Word games add a few Sparks, at most [GAME_DAILY_CAP] a day. Returns what was actually added. */
+    fun addGameSparks(amount: Int): Int {
+        val today = java.time.LocalDate.now().toString()
+        val usedToday = if (prefs.getString(KEY_BONUS_DAY, "") == today) prefs.getInt(KEY_BONUS_TODAY, 0) else 0
+        val add = amount.coerceAtLeast(0).coerceAtMost(GAME_DAILY_CAP - usedToday)
+        if (add <= 0) return 0
+        prefs.edit()
+            .putInt(KEY_BONUS, prefs.getInt(KEY_BONUS, 0) + add)
+            .putString(KEY_BONUS_DAY, today)
+            .putInt(KEY_BONUS_TODAY, usedToday + add)
+            .apply()
+        return add
+    }
 
     fun stage(): MascotStage = stageForMinutes(totalReadingMinutes())
 
@@ -211,6 +225,10 @@ class MascotStore(context: Context) {
         const val KEY_SPENT = "sparks_spent"
         const val KEY_UNLOCKED = "unlocked_items"
         const val KEY_VERSION = "owl_version"
+        const val KEY_BONUS = "game_sparks"
+        const val KEY_BONUS_DAY = "game_sparks_day"
+        const val KEY_BONUS_TODAY = "game_sparks_today"
+        const val GAME_DAILY_CAP = 40
         const val VERSION = 1
         val LEGACY_SPECIES_NAMES = setOf(
             "Athena's Owl", "Mini Pegasus", "Baby Griffin", "Baby Phoenix", "Mini Cerberus", "Little Sphinx",

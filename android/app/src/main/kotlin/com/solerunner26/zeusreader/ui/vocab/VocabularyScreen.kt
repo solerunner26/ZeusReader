@@ -171,7 +171,16 @@ private fun PackCard(title: String, subtitle: String, ready: Boolean, downloadin
 @Composable
 fun VocabularyScreen(viewModel: VocabularyViewModel, @Suppress("UNUSED_PARAMETER") onBack: () -> Unit, modifier: Modifier = Modifier) {
     val words by viewModel.words.collectAsStateWithLifecycle()
-    VocabularyContent(words = words, onReview = viewModel::reviewWord, onDelete = viewModel::deleteWord, modifier = modifier)
+    val details by viewModel.details.collectAsStateWithLifecycle()
+    VocabularyContent(
+        words = words,
+        onReview = viewModel::reviewWord,
+        onDelete = viewModel::deleteWord,
+        modifier = modifier,
+        details = details,
+        onAddStarter = viewModel::addStarterWords,
+        onReward = viewModel::rewardGame
+    )
 }
 
 private fun VocabWordEntity.meaning(): String = englishMeaning.ifBlank { translatedMeaning }
@@ -197,7 +206,10 @@ internal fun VocabularyContent(
     onReview: (VocabWordEntity, ReviewGrade) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
-    nowEpochMs: Long = System.currentTimeMillis()
+    nowEpochMs: Long = System.currentTimeMillis(),
+    details: Map<String, WordDetails> = emptyMap(),
+    onAddStarter: () -> Unit = {},
+    onReward: (Int) -> Int = { 0 }
 ) {
     val c = ZeusTheme.colors
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -243,21 +255,26 @@ internal fun VocabularyContent(
             )
         }
         ZeusSegmented(
-            options = listOf("Quiz", "Flashcards", "Saved"),
+            options = listOf("Play", "Flashcards", "My words"),
             selectedIndex = tab,
             onSelect = { tab = it },
             modifier = Modifier.padding(horizontal = ZeusSpacing.gutter, vertical = ZeusSpacing.md)
         )
         if (words.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(horizontal = ZeusSpacing.gutter).padding(bottom = navClearance), contentAlignment = Alignment.Center) {
-                EmptyState(title = "Your word vault is empty", message = "While reading, tap Dictionary on any hard word and save it. Come back here daily: a 2-minute quiz keeps words in memory forever, and reviews earn Sparks for Bolt, your reading owl.")
+                EmptyState(
+                    title = "Your word vault is empty",
+                    message = "While reading, tap any word and press Save. Or start now with 10 beautiful starter words and play Match pairs with Bolt.",
+                    actionLabel = "Add 10 starter words",
+                    onAction = onAddStarter
+                )
             }
             return@Column
         }
         when (tab) {
-            0 -> QuizTab(words, due, onReview, Modifier.fillMaxSize().padding(bottom = navClearance))
-            1 -> FlashcardTab(words, due, onReview, Modifier.fillMaxSize().padding(bottom = navClearance))
-            else -> SavedTab(words, onDelete, navClearance)
+            0 -> PlayHub(words, due, onReview, onReward, onOpenFlashcards = { tab = 1 }, modifier = Modifier.fillMaxSize().padding(bottom = navClearance))
+            1 -> FlashcardTab(words, due, onReview, Modifier.fillMaxSize().padding(bottom = navClearance), details)
+            else -> MyWordsList(words, details, onDelete, navClearance)
         }
     }
     }
@@ -266,7 +283,7 @@ internal fun VocabularyContent(
 /* ----- Quiz ----- */
 
 @Composable
-private fun QuizTab(words: List<VocabWordEntity>, due: List<VocabWordEntity>, onReview: (VocabWordEntity, ReviewGrade) -> Unit, modifier: Modifier) {
+internal fun QuizTab(words: List<VocabWordEntity>, due: List<VocabWordEntity>, onReview: (VocabWordEntity, ReviewGrade) -> Unit, modifier: Modifier) {
     var round by rememberSaveable { mutableIntStateOf(0) }
     val quiz = remember(words.size, round) { buildQuiz(words, due, seed = round + 7) }
     var index by remember(round) { mutableIntStateOf(0) }
@@ -411,7 +428,7 @@ private fun QuizResult(score: Int, total: Int, onAgain: () -> Unit, modifier: Mo
 /* ----- Flashcards ----- */
 
 @Composable
-private fun FlashcardTab(words: List<VocabWordEntity>, due: List<VocabWordEntity>, onReview: (VocabWordEntity, ReviewGrade) -> Unit, modifier: Modifier) {
+private fun FlashcardTab(words: List<VocabWordEntity>, due: List<VocabWordEntity>, onReview: (VocabWordEntity, ReviewGrade) -> Unit, modifier: Modifier, details: Map<String, WordDetails> = emptyMap()) {
     var practiceAll by rememberSaveable { mutableStateOf(false) }
     val queue = if (due.isNotEmpty()) due else if (practiceAll) words else emptyList()
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = ZeusSpacing.gutter), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
@@ -419,13 +436,13 @@ private fun FlashcardTab(words: List<VocabWordEntity>, due: List<VocabWordEntity
         if (card == null) {
             EmptyState(title = "All caught up", message = "Nothing is due right now. Come back later, or practise every word.", actionLabel = "Practise anyway", onAction = { practiceAll = true })
         } else {
-            FlipWordCard(card, "${(words.size - queue.size + 1).coerceAtLeast(1)} of ${words.size}") { grade -> onReview(card, grade) }
+            FlipWordCard(card, "${(words.size - queue.size + 1).coerceAtLeast(1)} of ${words.size}", details[card.id]) { grade -> onReview(card, grade) }
         }
     }
 }
 
 @Composable
-private fun FlipWordCard(word: VocabWordEntity, position: String, onGrade: (ReviewGrade) -> Unit) {
+private fun FlipWordCard(word: VocabWordEntity, position: String, details: WordDetails?, onGrade: (ReviewGrade) -> Unit) {
     val c = ZeusTheme.colors
     val type = ZeusTheme.type
     var flipped by remember(word.id) { mutableStateOf(false) }
@@ -461,8 +478,12 @@ private fun FlipWordCard(word: VocabWordEntity, position: String, onGrade: (Revi
                 }
             } else {
                 Eyebrow("Meaning")
-                if (word.englishMeaning.isNotBlank()) Text(word.englishMeaning, style = type.bodyStrong, color = c.ink, textAlign = TextAlign.Center)
-                if (word.translatedMeaning.isNotBlank()) Text(word.translatedMeaning, style = type.title.copy(fontFamily = ZeusType.uiFor(word.targetLang)), color = c.accentInk, textAlign = TextAlign.Center)
+                val english = word.englishMeaning.ifBlank { details?.english?.firstOrNull().orEmpty() }
+                Text(english.ifBlank { "Bolt is looking this word up…" }, style = type.bodyStrong, color = c.ink, textAlign = TextAlign.Center)
+                val hi = details?.hindi?.ifBlank { null } ?: word.translatedMeaning.takeIf { word.targetLang == "hi" && it.isNotBlank() }
+                val gu = details?.gujarati?.ifBlank { null } ?: word.translatedMeaning.takeIf { word.targetLang == "gu" && it.isNotBlank() }
+                hi?.let { Text("हिन्दी  ·  $it", style = type.headline.copy(fontFamily = ZeusType.uiFor("hi")), color = c.accentInk, textAlign = TextAlign.Center) }
+                gu?.let { Text("ગુજરાતી  ·  $it", style = type.headline.copy(fontFamily = ZeusType.uiFor("gu")), color = c.accentInk, textAlign = TextAlign.Center) }
             }
         }
     }

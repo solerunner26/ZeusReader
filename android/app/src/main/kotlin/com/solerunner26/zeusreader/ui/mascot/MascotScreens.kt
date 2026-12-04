@@ -58,25 +58,18 @@ import com.solerunner26.zeusreader.ui.theme.ZeusSizes
 import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 
-/** Gradient stage holding the big interactive 3D owl. */
+/** Gradient stage holding the big interactive 3D owl, with the gesture hint underneath. */
 @Composable
 fun MascotStageCard(look: OwlLook, modifier: Modifier = Modifier, hint: String = "Drag to turn Bolt around · double-tap to face you") {
     val c = ZeusTheme.colors
-    GradientCard(
-        modifier = modifier.fillMaxWidth().height(ZeusSizes.stage + ZeusSpacing.huge),
-        padding = PaddingValues(ZeusSpacing.none)
-    ) {
-        OwlStage(look = look, modifier = Modifier.fillMaxSize().padding(top = ZeusSpacing.sm, bottom = ZeusSpacing.xl))
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = ZeusSpacing.sm)
-                .clip(ZeusShapes.pill)
-                .background(c.onAccent.copy(alpha = 0.18f))
-                .padding(horizontal = ZeusSpacing.md, vertical = ZeusSpacing.xxs)
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+        GradientCard(
+            modifier = Modifier.fillMaxWidth().height(ZeusSizes.stage + ZeusSpacing.huge),
+            padding = PaddingValues(ZeusSpacing.none)
         ) {
-            Text(hint, style = ZeusTheme.type.caption, color = c.onAccent, textAlign = TextAlign.Center)
+            OwlStage(look = look, modifier = Modifier.fillMaxSize().padding(vertical = ZeusSpacing.xs))
         }
+        Text(hint, style = ZeusTheme.type.caption, color = c.muted, textAlign = TextAlign.Center)
     }
 }
 
