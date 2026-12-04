@@ -52,72 +52,13 @@ fun Modifier.floating(amplitude: Float = 7f, rotation: Float = 0f): Modifier {
     }
 }
 
-/** Bolt — glossy owl reading a book, coloured with the theme pack. */
+/**
+ * Bolt — the one ZeusReader mascot, the 3D reading owl (owner's `ZeusReader_Owl.glb`), wearing
+ * whatever the reader chose in the wardrobe. Used on onboarding, home, empty states and more.
+ */
 @Composable
 fun BoltMascot(size: Dp, modifier: Modifier = Modifier, float: Boolean = true) {
-    val c = ZeusTheme.colors
-    val g1 = c.accent
-    val g2 = c.accent2
-    val eink = c.isEink
-    Canvas(
-        modifier = modifier
-            .size(size)
-            .then(if (float) Modifier.floating() else Modifier)
-            .clearAndSetSemantics { }
-    ) {
-        val s = this.size.minDimension / 200f
-        scale(s, s, pivot = Offset.Zero) {
-            val body = if (eink) Brush.linearGradient(listOf(Color.White, Color.White)) else Brush.radialGradient(
-                0f to Color.White, 0.25f to g2, 1f to g1,
-                center = Offset(76f, 60f), radius = 150f
-            )
-            // ground shadow
-            drawOval(Color.Black.copy(alpha = 0.16f), topLeft = Offset(48f, 181f), size = Size(104f, 14f))
-            // ears
-            drawPath(Path().apply { moveTo(58f, 44f); lineTo(70f, 18f); lineTo(84f, 40f); close() }, body)
-            drawPath(Path().apply { moveTo(142f, 44f); lineTo(130f, 18f); lineTo(116f, 40f); close() }, body)
-            // body
-            drawOval(body, topLeft = Offset(38f, 38f), size = Size(124f, 140f))
-            if (eink) drawOval(Color.Black, topLeft = Offset(38f, 38f), size = Size(124f, 140f), style = Stroke(3f))
-            // belly
-            drawOval(
-                Brush.radialGradient(listOf(Color.White, ZeusPalette.mascotBelly), center = Offset(96f, 112f), radius = 70f),
-                topLeft = Offset(60f, 84f), size = Size(80f, 88f)
-            )
-            // eyes
-            val eye = Brush.radialGradient(listOf(Color.White, ZeusPalette.mascotEye), center = Offset(100f, 70f), radius = 60f)
-            drawCircle(eye, radius = 22f, center = Offset(78f, 82f))
-            drawCircle(eye, radius = 22f, center = Offset(122f, 82f))
-            drawCircle(ZeusPalette.charcoal, radius = 10f, center = Offset(81f, 84f))
-            drawCircle(ZeusPalette.charcoal, radius = 10f, center = Offset(119f, 84f))
-            drawCircle(Color.White, radius = 3.5f, center = Offset(84f, 80f))
-            drawCircle(Color.White, radius = 3.5f, center = Offset(122f, 80f))
-            // beak
-            drawPath(Path().apply { moveTo(92f, 100f); lineTo(100f, 112f); lineTo(108f, 100f); close() }, ZeusPalette.charcoal)
-            // lightning crest
-            drawPath(
-                Path().apply { moveTo(100f, 30f); lineTo(92f, 46f); lineTo(100f, 46f); lineTo(96f, 58f); lineTo(110f, 40f); lineTo(102f, 40f); lineTo(106f, 30f); close() },
-                if (eink) ZeusPalette.charcoal else Color.White.copy(alpha = 0.95f)
-            )
-            // book
-            rotate(-8f, pivot = Offset(100f, 150f)) {
-                drawRoundRect(
-                    Brush.linearGradient(listOf(ZeusPalette.bookDark, ZeusPalette.charcoal)),
-                    topLeft = Offset(62f, 136f), size = Size(76f, 40f), cornerRadius = CornerRadius(6f)
-                )
-                drawLine(Color.White.copy(alpha = 0.35f), Offset(100f, 138f), Offset(100f, 174f), strokeWidth = 2f)
-                drawRoundRect(Color.White.copy(alpha = 0.5f), Offset(68f, 143f), Size(26f, 3f), CornerRadius(1.5f))
-                drawRoundRect(Color.White.copy(alpha = 0.5f), Offset(106f, 143f), Size(26f, 3f), CornerRadius(1.5f))
-            }
-            // wings holding the book
-            drawOval(body, topLeft = Offset(53f, 141f), size = Size(26f, 18f))
-            drawOval(body, topLeft = Offset(121f, 141f), size = Size(26f, 18f))
-            // gloss
-            rotate(-25f, pivot = Offset(74f, 60f)) {
-                drawOval(Color.White.copy(alpha = 0.35f), topLeft = Offset(60f, 54f), size = Size(28f, 12f))
-            }
-        }
-    }
+    com.solerunner26.zeusreader.ui.mascot.OwlMascot(size = size, modifier = modifier, float = float)
 }
 
 /** Gold crown badge. */

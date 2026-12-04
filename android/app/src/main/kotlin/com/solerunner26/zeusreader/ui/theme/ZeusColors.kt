@@ -90,6 +90,11 @@ object ZeusPalette {
     val mascotBelly = Color(0xFFFFE9D2)
     val mascotEye = Color(0xFFE9E4DC)
     val bookDark = Color(0xFF2F3542)
+    val marbleLight = Color(0xFFF7F4EE)
+    val marbleShade = Color(0xFFD9D3C7)
+    val cloudWhite = Color(0xFFFDFDFF)
+    val cloudShade = Color(0xFFDCE3F2)
+    val boltBlue = Color(0xFF7DB7FF)
     val einkGrey = Color(0xFFE5E5E5)
     val einkHighlight = einkGrey
     val starlight = Color(0xFFFFFFFF)

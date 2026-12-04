@@ -89,7 +89,6 @@ import com.solerunner26.zeusreader.ui.components.GradientCard
 import com.solerunner26.zeusreader.ui.components.IconBox
 import com.solerunner26.zeusreader.account.UserAccountStore
 import com.solerunner26.zeusreader.account.saveAvatarImage
-import com.solerunner26.zeusreader.mascot.MascotCatalog
 import com.solerunner26.zeusreader.mascot.MascotStore
 import com.solerunner26.zeusreader.ui.account.AvatarPreview
 import com.solerunner26.zeusreader.ui.components.MenuRow
@@ -478,7 +477,7 @@ fun ProfileScreen(
             MenuRow("Online books", icon = Icons.Rounded.Public, chevron = true, onClick = onOpenOnline)
             ZeusDivider()
             MenuRow(
-                if (mascotStore.hasSelected) "${mascotStore.displayName} · Tome-Keeper" else "Choose your Tome-Keeper",
+                "${mascotStore.displayName} · your reading owl",
                 icon = Icons.Rounded.AutoAwesome,
                 value = if (mascotStore.hasSelected) "${mascotStore.sparkBalance()} Sparks" else null,
                 chevron = true,

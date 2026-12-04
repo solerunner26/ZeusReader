@@ -244,6 +244,14 @@ fun OnlineAcquisitionScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (state.pairingToken.trim() == ServerConfigStore.PUBLIC_TOKEN) {
+                            Text(
+                                "Saved. Note: this is the old public token, so anyone could use your relay. " +
+                                    "For privacy, set your own token on the relay and paste it here.",
+                                style = ZeusTheme.type.caption,
+                                color = ZeusTheme.colors.muted
+                            )
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm),
                             verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)

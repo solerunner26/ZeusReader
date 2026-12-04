@@ -68,7 +68,7 @@
             android:name=".ui.reader.ReaderActivity"
             android:exported="false"
             android:process=":reader"
-            android:theme="@style/Theme.ZeusReader" />
+            android:theme="@style/Theme.ZeusReader.Reader" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

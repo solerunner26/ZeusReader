@@ -53,30 +53,10 @@ class OnlineAcquisitionViewModel @Inject constructor(
         context.getSharedPreferences("zeus_server_config", Context.MODE_PRIVATE)
     }
 
-    // Mirror of the connection settings. The user's server URL + pairing token
-    // must survive forever (updates, cache clears): if the primary store ever
-    // comes back empty we restore from the mirror instead of asking a
-    // non-technical user to pair again.
-    private val prefsBackup by lazy {
-        context.getSharedPreferences("zeus_server_config_backup", Context.MODE_PRIVATE)
-    }
+    // URL + token live in ServerConfigStore (three copies, never dropped on restart).
+    private val configStore by lazy { ServerConfigStore(context) }
 
-    private fun storedConfig(): Pair<String, String> {
-        var url = prefs.getString("server_url", "") ?: ""
-        var token = (prefs.getString("pairing_token", "") ?: "")
-            .takeUnless { it == LEGACY_PUBLIC_TOKEN } ?: ""
-        if (url.isBlank() || token.isBlank()) {
-            val bUrl = prefsBackup.getString("server_url", "") ?: ""
-            val bToken = (prefsBackup.getString("pairing_token", "") ?: "")
-                .takeUnless { it == LEGACY_PUBLIC_TOKEN } ?: ""
-            if (bUrl.isNotBlank() && bToken.isNotBlank()) {
-                url = bUrl
-                token = bToken
-                prefs.edit().putString("server_url", url).putString("pairing_token", token).apply()
-            }
-        }
-        return url to token
-    }
+    private fun storedConfig(): Pair<String, String> = configStore.load().let { it.url to it.token }
 
     private val initialConfig: Pair<String, String> by lazy { storedConfig() }
 
@@ -96,17 +76,8 @@ class OnlineAcquisitionViewModel @Inject constructor(
 
     fun updateServerConfig(url: String, token: String) {
         // Saved immediately (no "Save" button to forget) and mirrored so the
-        // pairing survives app updates and cache clears.
-        prefs.edit()
-            .putString("server_url", url)
-            .putString("pairing_token", token)
-            .apply()
-        if (url.isNotBlank() && token.isNotBlank()) {
-            prefsBackup.edit()
-                .putString("server_url", url)
-                .putString("pairing_token", token)
-                .apply()
-        }
+        // pairing survives restarts, app updates and cache clears.
+        configStore.save(url, token)
         _uiState.update { it.copy(serverUrl = url, pairingToken = token) }
     }
 
@@ -261,22 +232,15 @@ class OnlineAcquisitionViewModel @Inject constructor(
 
     fun applyPairingPayload(rawJson: String) {
         runCatching {
-            val obj = JSONObject(rawJson.trim())
-            val url = obj.optString("url").ifBlank { obj.optString("host") }
-            val token = obj.optString("token")
-            require(url.isNotBlank() && token.isNotBlank()) { "Missing url or token" }
-            val cleanUrl = url.trimEnd('/')
-            prefs.edit()
-                .putString("server_url", cleanUrl)
-                .putString("pairing_token", token)
-                .apply()
+            val cfg = configStore.applyPairingJson(rawJson)
             _uiState.update {
                 it.copy(
-                    serverUrl = cleanUrl,
-                    pairingToken = token,
-                    statusMessage = "Pairing config saved."
+                    serverUrl = cfg.url,
+                    pairingToken = cfg.token,
+                    statusMessage = "Pairing saved permanently on this phone."
                 )
             }
+            checkServerAndLoad()
         }.onFailure { err ->
             _uiState.update { it.copy(statusMessage = "Invalid pairing payload: ${err.message}") }
         }
@@ -390,4 +354,3 @@ class OnlineAcquisitionViewModel @Inject constructor(
 }
 
 private val TERMINAL_JOB_STATES = setOf("ReadyOnServer", "Failed", "NeedsBrowser", "Cancelled")
-private const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"

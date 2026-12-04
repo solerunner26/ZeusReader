@@ -2,16 +2,9 @@ package com.solerunner26.zeusreader.ui.mascot
 
 import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,23 +12,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,16 +31,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import com.solerunner26.zeusreader.mascot.MascotCatalog
-import com.solerunner26.zeusreader.mascot.MascotSpecies
 import com.solerunner26.zeusreader.mascot.MascotStage
 import com.solerunner26.zeusreader.mascot.MascotStore
+import com.solerunner26.zeusreader.mascot.OwlLook
 import com.solerunner26.zeusreader.mascot.WardrobeItem
 import com.solerunner26.zeusreader.ui.components.CircleIconButton
 import com.solerunner26.zeusreader.ui.components.Eyebrow
@@ -65,161 +52,43 @@ import com.solerunner26.zeusreader.ui.components.SectionCard
 import com.solerunner26.zeusreader.ui.components.SectionHeader
 import com.solerunner26.zeusreader.ui.components.ZeusChip
 import com.solerunner26.zeusreader.ui.components.ZeusTextField
-import com.solerunner26.zeusreader.ui.components.floating
 import com.solerunner26.zeusreader.ui.components.rememberNavClearance
 import com.solerunner26.zeusreader.ui.theme.ZeusShapes
 import com.solerunner26.zeusreader.ui.theme.ZeusSizes
 import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
 import com.solerunner26.zeusreader.ui.theme.ZeusTheme
 
-/**
- * The Tome-Keeper stage: a gradient sanctuary scene where the companion is
- * BIG — floating over its pedestal, wearing its socket accessories.
- * Drag spins 0–360°, pinch zooms 0.8–1.5×, double-tap resets.
- */
+/** Gradient stage holding the big interactive 3D owl. */
 @Composable
-fun MascotStage(
-    species: MascotSpecies,
-    stage: MascotStage,
-    equipped: List<WardrobeItem>,
-    modifier: Modifier = Modifier,
-    showHint: Boolean = true
-) {
+fun MascotStageCard(look: OwlLook, modifier: Modifier = Modifier, hint: String = "Drag to turn Bolt around · double-tap to face you") {
     val c = ZeusTheme.colors
-    var rotation by remember(species.id) { mutableFloatStateOf(0f) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    val stageScale = when (stage) {
-        MascotStage.HATCHLING -> 1f
-        MascotStage.FLEDGLING -> 1.12f
-        MascotStage.MYTHIC -> 1.26f
-    }
     GradientCard(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(ZeusSizes.stage + ZeusSpacing.huge),
+        modifier = modifier.fillMaxWidth().height(ZeusSizes.stage + ZeusSpacing.huge),
         padding = PaddingValues(ZeusSpacing.none)
     ) {
+        OwlStage(look = look, modifier = Modifier.fillMaxSize().padding(top = ZeusSpacing.sm, bottom = ZeusSpacing.xl))
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(species.id) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        rotation = (rotation + drag.x * 0.45f) % 360f
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, _, zoomChange, _ ->
-                        zoom = (zoom * zoomChange).coerceIn(0.8f, 1.5f)
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = { rotation = 0f; zoom = 1f })
-                }
+                .align(Alignment.BottomCenter)
+                .padding(bottom = ZeusSpacing.sm)
+                .clip(ZeusShapes.pill)
+                .background(c.onAccent.copy(alpha = 0.18f))
+                .padding(horizontal = ZeusSpacing.md, vertical = ZeusSpacing.xxs)
         ) {
-            // Pedestal the companion floats over (its Aura item sits here).
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = ZeusSpacing.xxl)
-                    .width(ZeusSizes.mascotLarge + ZeusSizes.mascotLarge)
-                    .height(ZeusSpacing.xl)
-                    .clip(ZeusShapes.pill)
-                    .background(c.onAccent.copy(alpha = 0.25f))
-            )
-            equipped.firstOrNull { it.category == "Auras" }?.let { aura ->
-                Text(
-                    aura.emoji,
-                    style = ZeusTheme.type.title,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = ZeusSpacing.xxxl)
-                )
-            }
-            // The companion + its worn sockets, spinning together.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(ZeusSizes.mascotLarge + ZeusSizes.mascotMedium)
-                    .graphicsLayer {
-                        rotationY = rotation
-                        scaleX = zoom * stageScale
-                        scaleY = zoom * stageScale
-                        cameraDistance = 14f * density
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    species.emoji,
-                    style = ZeusTheme.type.mascot,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.floating()
-                )
-                equipped.firstOrNull { it.category == "Headwear" }?.let {
-                    SocketChip(it.emoji, Modifier.align(Alignment.TopCenter))
-                }
-                equipped.firstOrNull { it.category == "Eyewear" }?.let {
-                    SocketChip(it.emoji, Modifier.align(Alignment.Center))
-                }
-                equipped.firstOrNull { it.category == "Neck & Capes" }?.let {
-                    SocketChip(
-                        it.emoji,
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = ZeusSpacing.sm)
-                    )
-                }
-                equipped.firstOrNull { it.category == "Relics" }?.let {
-                    SocketChip(it.emoji, Modifier.align(Alignment.BottomEnd))
-                }
-                equipped.firstOrNull { it.category == "Signature" }?.let {
-                    SocketChip(it.emoji, Modifier.align(Alignment.BottomStart))
-                }
-            }
-            if (showHint) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = ZeusSpacing.sm)
-                        .clip(ZeusShapes.pill)
-                        .background(c.onAccent.copy(alpha = 0.18f))
-                        .padding(horizontal = ZeusSpacing.md, vertical = ZeusSpacing.xxs)
-                ) {
-                    Text(
-                        "Drag to spin · pinch to zoom · double-tap to reset",
-                        style = ZeusTheme.type.caption,
-                        color = c.onAccent
-                    )
-                }
-            }
+            Text(hint, style = ZeusTheme.type.caption, color = c.onAccent, textAlign = TextAlign.Center)
         }
     }
 }
 
-/** A worn item shown as a charm on the companion. */
-@Composable
-private fun SocketChip(emoji: String, modifier: Modifier = Modifier) {
-    val c = ZeusTheme.colors
-    Box(
-        modifier = modifier
-            .size(ZeusSizes.iconBox)
-            .shadow(ZeusSizes.shadowLift, ZeusShapes.circle)
-            .clip(ZeusShapes.circle)
-            .background(c.card),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(emoji, style = ZeusTheme.type.headline)
-    }
-}
-
+/** First run: meet Bolt, give it a name, pick a feather colour. */
 @Composable
 fun MascotOnboardingScreen(onDone: () -> Unit) {
     val context = LocalContext.current
     val store = remember { MascotStore(context) }
-    var index by remember { mutableIntStateOf(0) }
-    var nickname by remember { mutableStateOf("") }
-    val selected = MascotCatalog.species[index]
+    var nickname by remember { mutableStateOf(store.nickname) }
+    var plumage by remember { mutableStateOf(MascotCatalog.itemById("plume_classic")!!) }
     val c = ZeusTheme.colors
+    val freePlumage = MascotCatalog.items.filter { it.category == MascotCatalog.PLUMAGE && store.isUnlocked(it) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -228,93 +97,36 @@ fun MascotOnboardingScreen(onDone: () -> Unit) {
             .padding(horizontal = ZeusSpacing.gutter, vertical = ZeusSpacing.xl),
         verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)
     ) {
-        Eyebrow("Choose your Tome-Keeper")
-        Text("A companion for every page", style = ZeusTheme.type.display, color = c.ink)
+        Eyebrow("Meet your reading owl")
+        Text("Hi, I'm ${nickname.ifBlank { MascotCatalog.NAME }}!", style = ZeusTheme.type.display, color = c.ink)
         Text(
-            "The more you read, the more Sparks you earn — dress your companion, watch it evolve, and never read alone again.",
+            "I read along with you, keep your streak warm and grow wiser with every page. " +
+                "Read to earn Sparks and dress me up — hats, glasses, capes and more.",
             style = ZeusTheme.type.body,
             color = c.muted
         )
-        MascotStage(species = selected, stage = MascotStage.HATCHLING, equipped = emptyList())
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Previous companion",
-                onClick = { index = (index - 1 + MascotCatalog.species.size) % MascotCatalog.species.size }
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(selected.name, style = ZeusTheme.type.title, color = c.ink, textAlign = TextAlign.Center)
-                Text(selected.title, style = ZeusTheme.type.caption, color = c.muted, textAlign = TextAlign.Center)
-            }
-            CircleIconButton(
-                icon = Icons.AutoMirrored.Rounded.ArrowForward,
-                contentDescription = "Next companion",
-                onClick = { index = (index + 1) % MascotCatalog.species.size }
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center
-        ) {
-            MascotCatalog.species.forEachIndexed { i, _ ->
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = ZeusSpacing.xxs)
-                        .size(if (i == index) ZeusSizes.iconSm else ZeusSizes.iconXs)
-                        .clip(ZeusShapes.circle)
-                        .background(if (i == index) c.accent else c.line)
-                )
+        MascotStageCard(look = store.look(preview = plumage))
+        if (freePlumage.size > 1) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+                freePlumage.forEach { p -> ZeusChip(p.name, plumage.id == p.id, { plumage = p }, outline = plumage.id != p.id) }
             }
         }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-            itemsIndexed(MascotCatalog.species) { i, species ->
-                SectionCard(
-                    modifier = Modifier.width(ZeusSizes.gridCoverCompact + ZeusSpacing.lg),
-                    selected = i == index,
-                    onClick = { index = i }
-                ) {
-                    Text(
-                        species.emoji,
-                        style = ZeusTheme.type.display,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        species.name,
-                        style = ZeusTheme.type.label,
-                        color = c.ink,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-        SectionCard(title = "Make it yours") {
+        SectionCard(title = "Name your owl") {
             ZeusTextField(
                 value = nickname,
-                onValueChange = { nickname = it },
-                label = "Nickname (optional)",
-                placeholder = selected.name,
+                onValueChange = { nickname = it.take(24) },
+                label = "Name (optional)",
+                placeholder = MascotCatalog.NAME,
                 modifier = Modifier.fillMaxWidth()
             )
-            Text(
-                "You can switch companions and rename them anytime from the Me tab.",
-                style = ZeusTheme.type.caption,
-                color = c.muted
-            )
+            Text("You can rename and dress your owl anytime from the middle button.", style = ZeusTheme.type.caption, color = c.muted)
         }
         PrimaryButton(
-            label = "Begin Reading Journey",
+            label = "Start reading together",
             onClick = {
-                store.select(selected.id, nickname.ifBlank { selected.name })
+                store.equip(plumage)
+                store.rename(nickname)
+                OwlFrames.lookVersion.intValue++
                 onDone()
             },
             modifier = Modifier.fillMaxWidth()
@@ -322,29 +134,29 @@ fun MascotOnboardingScreen(onDone: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Bolt's home: big 3D owl, Sparks, evolution and the wardrobe (try on, unlock, wear). */
 @Composable
 fun TomeKeeperSanctuaryScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { MascotStore(context) }
     var refresh by remember { mutableIntStateOf(0) }
-    val species = MascotCatalog.speciesById(store.speciesId)
     val stage = store.stage()
     val totalMinutes = store.totalReadingMinutes()
-    val balance = store.sparkBalance()
+    val balance = remember(refresh) { store.sparkBalance() }
     var category by remember { mutableStateOf(MascotCatalog.categories.first()) }
     var preview by remember { mutableStateOf<WardrobeItem?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf(false) }
+    var nickname by remember { mutableStateOf(store.nickname) }
     val c = ZeusTheme.colors
-
-    val equipped = remember(refresh, preview) {
-        val base = MascotCatalog.categories.mapNotNull { cat ->
-            store.equippedItemId(cat)?.let { MascotCatalog.itemById(it) }
-        }
-        if (preview != null && base.none { it.category == preview!!.category }) base + preview!! else base
-    }
+    val look = remember(refresh, preview) { store.look(preview) }
     val nextAt = stage.nextAtMinutes
     val progress = if (nextAt == null) 1f else (totalMinutes.toFloat() / nextAt).coerceIn(0f, 1f)
+
+    fun changed() {
+        refresh++
+        OwlFrames.lookVersion.intValue++
+    }
 
     Column(
         modifier = Modifier
@@ -357,138 +169,146 @@ fun TomeKeeperSanctuaryScreen(onBack: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Eyebrow("Tome-Keeper Sanctuary")
+                Eyebrow("Your reading owl")
                 Text(store.displayName, style = ZeusTheme.type.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${species.name} · ${stage.label}", style = ZeusTheme.type.caption, color = c.muted)
+                Text("${stage.label} · ${MascotCatalog.TITLE}", style = ZeusTheme.type.caption, color = c.muted)
             }
             CircleIconButton(
                 icon = Icons.Rounded.Share,
-                contentDescription = "Share my Tome-Keeper",
+                contentDescription = "Share my owl",
                 onClick = {
-                    val text = "Meet ${store.displayName}, my ${species.name} (${stage.label}) in ZeusReader! " +
-                        "I have earned $balance Sparks by reading $totalMinutes minutes. ${species.emoji}"
+                    val text = "Meet ${store.displayName}, my ${stage.label} reading owl in ZeusReader! " +
+                        "I've read $totalMinutes minutes and earned $balance Sparks."
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share your Tome-Keeper"))
+                    context.startActivity(Intent.createChooser(intent, "Share your owl"))
                 }
             )
         }
-        MascotStage(species = species, stage = stage, equipped = equipped)
-        Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-            MetricCard(
-                value = "$balance",
-                label = "Sparks balance",
-                icon = Icons.Rounded.AutoAwesome,
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                value = "$totalMinutes",
-                label = "Minutes read",
-                icon = Icons.Rounded.Schedule,
-                modifier = Modifier.weight(1f)
-            )
-            MetricCard(
-                value = "${stage.ordinal + 1}",
-                label = stage.label,
-                icon = Icons.Rounded.AutoAwesome,
-                modifier = Modifier.weight(1f)
-            )
+        MascotStageCard(look = look)
+        preview?.let { p ->
+            val unlocked = store.isUnlocked(p)
+            SectionCard {
+                Text("Trying on: ${p.name}", style = ZeusTheme.type.label, color = c.ink)
+                Text(p.blurb, style = ZeusTheme.type.caption, color = c.muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+                    PrimaryButton(
+                        label = if (unlocked) "Wear it" else "Unlock · ${p.costSparks} Sparks",
+                        onClick = {
+                            message = if (unlocked || store.unlock(p)) {
+                                store.equip(p)
+                                preview = null
+                                changed()
+                                "${p.name} is on!"
+                            } else {
+                                "Not enough Sparks yet — about ${((p.costSparks - balance) + 9) / 10 * 10} more reading minutes."
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SecondaryButton("Cancel", { preview = null }, modifier = Modifier.weight(1f))
+                }
+            }
         }
-        SectionCard(title = "Evolution") {
+        message?.let { Text(it, style = ZeusTheme.type.label, color = c.accentInk) }
+        Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
+            MetricCard(value = "$balance", label = "Sparks", icon = Icons.Rounded.AutoAwesome, modifier = Modifier.weight(1f))
+            MetricCard(value = "$totalMinutes", label = "Minutes read", icon = Icons.Rounded.Schedule, modifier = Modifier.weight(1f))
+        }
+        SectionCard(title = "Growing wiser") {
             ProgressBar(progress = progress)
             Text(
-                if (nextAt == null) "Fully evolved — Mythic Ascendant! Nothing shines brighter."
-                else "$totalMinutes of $nextAt reading minutes to become ${if (stage == MascotStage.HATCHLING) "Fledgling" else "Mythic Ascendant"}.",
+                if (nextAt == null) "${store.displayName} is a Sage of Olympus — fully grown!"
+                else "$totalMinutes of $nextAt reading minutes to become ${if (stage == MascotStage.HATCHLING) "a Scholar" else "a Sage of Olympus"}.",
                 style = ZeusTheme.type.body,
                 color = c.ink
             )
-            Text(
-                "Earn +10 Sparks per 10 minutes of real reading and +25 for every reading day.",
-                style = ZeusTheme.type.caption,
-                color = c.muted
-            )
-            message?.let {
-                Text(it, style = ZeusTheme.type.label, color = c.accentInk)
-            }
+            Text("+10 Sparks for every 10 minutes you read, +25 for each reading day.", style = ZeusTheme.type.caption, color = c.muted)
         }
         SectionHeader("Wardrobe")
-        Text(
-            "Tap any item to try it on your companion first. Unlock the ones you love with Sparks.",
-            style = ZeusTheme.type.caption,
-            color = c.muted
-        )
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)
-        ) {
+        Text("Tap an item to try it on the 3D owl, then wear or unlock it.", style = ZeusTheme.type.caption, color = c.muted)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
             MascotCatalog.categories.forEach { cat ->
                 ZeusChip(cat, category == cat, { category = cat; preview = null }, outline = category != cat)
             }
         }
-        val items = MascotCatalog.items.filter {
-            it.category == category && (it.category != "Signature" || it.mascotId == species.id || it.mascotId == null)
-        }
-        items.chunked(2).forEach { rowItems ->
+        MascotCatalog.items.filter { it.category == category }.chunked(2).forEach { rowItems ->
             Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
                 rowItems.forEach { item ->
-                    val unlocked = store.isUnlocked(item)
-                    val isEquipped = store.equippedItemId(item.category) == item.id
-                    SectionCard(
-                        modifier = Modifier.weight(1f),
-                        selected = isEquipped || preview?.id == item.id,
-                        onClick = { preview = item }
-                    ) {
-                        Text(item.emoji, style = ZeusTheme.type.display)
-                        Text(
-                            item.name,
-                            style = ZeusTheme.type.label,
-                            color = c.ink,
-                            minLines = 2,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            when {
-                                isEquipped -> "On your companion"
-                                unlocked -> "Unlocked"
-                                else -> "⚡ ${item.costSparks} Sparks"
-                            },
-                            style = ZeusTheme.type.caption,
-                            color = if (isEquipped) c.accentInk else c.muted
-                        )
-                        when {
-                            isEquipped -> SecondaryButton(
-                                "Remove",
-                                onClick = { store.unequip(item.category); preview = null; refresh++ },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            unlocked -> SecondaryButton(
-                                "Equip",
-                                onClick = { store.equip(item); preview = null; refresh++ },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            else -> SecondaryButton(
-                                "Unlock",
-                                onClick = {
-                                    message = if (store.unlock(item)) {
-                                        store.equip(item)
-                                        "${item.name} unlocked and equipped!"
-                                    } else {
-                                        "Not enough Sparks yet — read ${((item.costSparks - balance) + 9) / 10 * 10} more minutes to earn them."
-                                    }
-                                    preview = null
-                                    refresh++
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
+                    WardrobeTile(
+                        item = item,
+                        store = store,
+                        refresh = refresh,
+                        previewing = preview?.id == item.id,
+                        onTry = { preview = item; message = null },
+                        onRemove = { store.unequip(item.category); preview = null; changed() },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 if (rowItems.size == 1) Spacer(Modifier.weight(1f))
             }
         }
+        SectionCard(title = "Name") {
+            if (renaming) {
+                ZeusTextField(value = nickname, onValueChange = { nickname = it.take(24) }, placeholder = MascotCatalog.NAME, modifier = Modifier.fillMaxWidth())
+                PrimaryButton("Save name", { store.rename(nickname); renaming = false; changed() }, modifier = Modifier.fillMaxWidth())
+            } else {
+                SecondaryButton("Rename ${store.displayName}", { renaming = true }, modifier = Modifier.fillMaxWidth())
+            }
+        }
         SecondaryButton(label = "Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun WardrobeTile(
+    item: WardrobeItem,
+    store: MascotStore,
+    refresh: Int,
+    previewing: Boolean,
+    onTry: () -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = ZeusTheme.colors
+    val unlocked = remember(refresh) { store.isUnlocked(item) }
+    val worn = remember(refresh) { store.equippedItemId(item.category) == item.id }
+    // Each tile shows Bolt actually wearing just this item.
+    val thumb = remember(item.id) {
+        when {
+            item.palette != null -> OwlLook(palette = item.palette)
+            item.category == MascotCatalog.AURA -> OwlLook(aura = item.id)
+            else -> OwlLook(layers = listOf(item.id))
+        }
+    }
+    SectionCard(
+        modifier = modifier.semantics { stateDescription = if (worn) "Wearing" else if (unlocked) "Unlocked" else "Locked" },
+        selected = worn || previewing,
+        onClick = onTry
+    ) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            OwlMascot(
+                size = ZeusSizes.mascotMedium,
+                look = thumb,
+                float = false,
+                showAura = item.category == MascotCatalog.AURA,
+                crop = item.category == MascotCatalog.EYES
+            )
+        }
+        Text(item.name, style = ZeusTheme.type.label, color = c.ink, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            when {
+                worn -> "Wearing"
+                unlocked -> "Unlocked · tap to try"
+                else -> "⚡ ${item.costSparks} Sparks"
+            },
+            style = ZeusTheme.type.caption,
+            color = if (worn) c.accentInk else c.muted
+        )
+        if (worn && item.category != MascotCatalog.PLUMAGE) {
+            SecondaryButton("Take off", onRemove, modifier = Modifier.fillMaxWidth())
+        }
     }
 }

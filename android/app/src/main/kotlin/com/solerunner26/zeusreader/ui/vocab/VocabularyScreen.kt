@@ -41,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -203,7 +204,18 @@ internal fun VocabularyContent(
     val due = remember(words, nowEpochMs) { words.filter { it.nextReviewEpochMs <= nowEpochMs } }
     val navClearance = rememberNavClearance()
 
-    Column(modifier.fillMaxSize().statusBarsPadding().testTag("words_screen")) {
+    Box(modifier.fillMaxSize()) {
+    // Bolt watches over your word vault: a large, faint owl behind the page (decorative only).
+    com.solerunner26.zeusreader.ui.mascot.OwlMascot(
+        size = ZeusSizes.mascotLarge + ZeusSizes.mascotLarge,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(bottom = navClearance)
+            .offset(x = ZeusSpacing.xxl)
+            .alpha(0.13f),
+        float = false
+    )
+    Column(Modifier.fillMaxSize().statusBarsPadding().testTag("words_screen")) {
         Row(
             Modifier.fillMaxWidth().padding(start = ZeusSpacing.gutter, end = ZeusSpacing.gutter, top = ZeusSpacing.md),
             verticalAlignment = Alignment.CenterVertically,
@@ -238,7 +250,7 @@ internal fun VocabularyContent(
         )
         if (words.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(horizontal = ZeusSpacing.gutter).padding(bottom = navClearance), contentAlignment = Alignment.Center) {
-                EmptyState(title = "Your word vault is empty", message = "While reading, tap Dictionary on any hard word and save it. Come back here daily: a 2-minute quiz keeps words in memory forever, and reviews count toward your Tome-Keeper Sparks.")
+                EmptyState(title = "Your word vault is empty", message = "While reading, tap Dictionary on any hard word and save it. Come back here daily: a 2-minute quiz keeps words in memory forever, and reviews earn Sparks for Bolt, your reading owl.")
             }
             return@Column
         }
@@ -247,6 +259,7 @@ internal fun VocabularyContent(
             1 -> FlashcardTab(words, due, onReview, Modifier.fillMaxSize().padding(bottom = navClearance))
             else -> SavedTab(words, onDelete, navClearance)
         }
+    }
     }
 }
 

@@ -2,142 +2,420 @@ package com.solerunner26.zeusreader.ui.passages
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BlurMaskFilter
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.TextUtils
+import android.text.style.LeadingMarginSpan
 import androidx.core.content.res.ResourcesCompat
 import com.solerunner26.zeusreader.R
+import com.solerunner26.zeusreader.ui.theme.ArtPalette
+import com.solerunner26.zeusreader.ui.theme.CardAccent
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.random.Random
 
-/** Share-card designs. Every one carries the book, the author and a gentle "keep reading" footer. */
-enum class ArtStyle(val label: String) {
-    MIDNIGHT_GOLD("Night & Gold"),
-    SUNRISE("Sunrise"),
-    INK_PAPER("Ink & Paper"),
-    TITLE_GLOW("Book title"),
-    POLAROID("Polaroid")
+/**
+ * Quote card designs. All are light, print-like and built for reading first: dark ink on paper
+ * (≥ 7:1), no photos behind the words, the quote set as one aligned block, and the book title and
+ * author styled as a proper credit. Bolt the owl signs every card.
+ */
+enum class ArtStyle(val label: String, val blurb: String) {
+    PAPERBACK("Paperback", "Cream paper, coloured spine, big quote mark"),
+    BOOK_PAGE("Book page", "Typeset like a real page, with a drop cap"),
+    HIGHLIGHTER("Highlighter", "Marker strokes behind your line"),
+    INDEX_CARD("Index card", "Words sitting on ruled lines"),
+    LIBRARY_CARD("Library card", "Vintage card with a 'read & loved' stamp"),
+    OWL_FRAME("Bolt's frame", "Bolt peeks over a clean white card")
 }
 
-private const val WHITE = 0xFFFFFFFF.toInt()
+/** Colours the reader can see in the studio preview to judge readability. */
+data class CardInk(val text: Int, val paper: Int)
+
+fun ArtStyle.ink(accent: CardAccent = CardAccent.SUNSET): CardInk = when (this) {
+    ArtStyle.PAPERBACK -> CardInk(ArtPalette.INK, ArtPalette.CREAM)
+    ArtStyle.BOOK_PAGE -> CardInk(ArtPalette.INK, ArtPalette.PAGE)
+    ArtStyle.HIGHLIGHTER -> CardInk(ArtPalette.INK, accent.marker)
+    ArtStyle.INDEX_CARD -> CardInk(ArtPalette.INK, ArtPalette.CARD)
+    ArtStyle.LIBRARY_CARD -> CardInk(ArtPalette.BROWN, ArtPalette.MANILA)
+    ArtStyle.OWL_FRAME -> CardInk(ArtPalette.INK, ArtPalette.WHITE)
+}
+
+/** Strip wrapping quote marks and squeeze whitespace; the design adds its own typographic quotes. */
+internal fun cleanQuoteText(raw: String): String =
+    raw.replace(Regex("\\s+"), " ").trim().trim('"', '“', '”', '„', '«', '»', '\'', '‘', '’', ' ').trim()
+
+private fun scriptOf(q: QuoteShare): String = when {
+    q.text.any { it in '઀'..'૿' } -> "gu"
+    q.text.any { it in 'ऀ'..'ॿ' } -> "hi"
+    else -> q.language.ifBlank { "en" }
+}
+
+private class Fonts(context: Context?, lang: String) {
+    val serif: Typeface = font(context, when (lang) { "hi" -> R.font.noto_serif_devanagari_regular; "gu" -> R.font.noto_serif_gujarati_regular; else -> R.font.fraunces_regular }, Typeface.SERIF)
+    val book: Typeface = font(context, when (lang) { "hi" -> R.font.noto_serif_devanagari_regular; "gu" -> R.font.noto_serif_gujarati_regular; else -> R.font.literata_regular }, Typeface.SERIF)
+    val italic: Typeface = font(context, R.font.fraunces_italic, Typeface.create(Typeface.SERIF, Typeface.ITALIC))
+    val bold: Typeface = font(context, when (lang) { "hi" -> R.font.noto_sans_devanagari_regular; "gu" -> R.font.noto_sans_gujarati_regular; else -> R.font.plus_jakarta_bold }, Typeface.DEFAULT_BOLD)
+    val heavy: Typeface = font(context, R.font.plus_jakarta_extrabold, Typeface.DEFAULT_BOLD)
+    val sans: Typeface = font(context, R.font.plus_jakarta_semibold, Typeface.DEFAULT)
+}
 
 /**
- * Renders an artistic quote card (1080 px wide). Pure Android canvas, works offline, in any language
- * (Hindi/Gujarati get Noto Serif). Text shrinks to fit; very long quotes are trimmed with "…".
+ * Renders a quote card (1080 px wide; square, 4:5 or 9:16). Pure Android canvas, offline, any language
+ * (Hindi/Gujarati get Noto). Text shrinks to fit; only extremely long quotes are trimmed with "…".
+ * [cover] is ignored on purpose: photos behind text hurt reading.
  */
-fun renderArtCard(context: Context?, q: QuoteShare, style: ArtStyle, size: CardSize = CardSize.PORTRAIT_4_5, cover: Bitmap? = null): Bitmap {
+@Suppress("UNUSED_PARAMETER")
+fun renderArtCard(
+    context: Context?,
+    q: QuoteShare,
+    style: ArtStyle,
+    size: CardSize = CardSize.PORTRAIT_4_5,
+    cover: Bitmap? = null,
+    accent: CardAccent = CardAccent.SUNSET
+): Bitmap {
     val w = size.widthPx
     val h = size.heightPx
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val c = Canvas(bmp)
-    val lang = when {
-        q.text.any { it in '઀'..'૿' } -> "gu"
-        q.text.any { it in 'ऀ'..'ॿ' } -> "hi"
-        else -> q.language
-    }
-    val serif = font(context, if (lang == "hi") R.font.noto_serif_devanagari_regular else if (lang == "gu") R.font.noto_serif_gujarati_regular else R.font.fraunces_regular, Typeface.SERIF)
-    val serifItalic = if (lang == "en") font(context, R.font.fraunces_italic, Typeface.SERIF) else serif
-    val sansBold = font(context, R.font.plus_jakarta_extrabold, Typeface.DEFAULT_BOLD)
-    val sans = font(context, R.font.plus_jakarta_semibold, Typeface.DEFAULT)
-    val pad = w * 0.09f
-
+    val lang = scriptOf(q)
+    val f = Fonts(context, lang)
+    val text = cleanQuoteText(q.text)
+    val card = Credit(q.author.trim(), q.bookTitle.trim())
+    val tall = h.toFloat() / w
     when (style) {
-        ArtStyle.MIDNIGHT_GOLD -> {
-            gradient(c, w, h, intArrayOf(0xFF0B1026.toInt(), 0xFF141B3D.toInt(), 0xFF05060D.toInt()))
-            glow(c, w * 0.8f, h * 0.15f, w * 0.7f, 0x55C9A227)
-            stars(c, w, h, 0x66FFFFFF, 70)
-            val gold = 0xFFD9B45A.toInt()
-            val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE; strokeWidth = 3f; color = gold }
-            c.drawRoundRect(RectF(pad * 0.45f, pad * 0.45f, w - pad * 0.45f, h - pad * 0.45f), 28f, 28f, frame)
-            c.drawRoundRect(RectF(pad * 0.6f, pad * 0.6f, w - pad * 0.6f, h - pad * 0.6f), 22f, 22f, frame.apply { strokeWidth = 1.2f; alpha = 140 })
-            centeredText(c, "✦ ✦ ✦", w / 2f, pad * 1.55f, sans, 30f, gold)
-            val body = fitText(q.text, serifItalic, (w - pad * 2.4f).toInt(), (h * 0.52f).toInt(), 62f, WHITE, Layout.Alignment.ALIGN_CENTER, 1.32f)
-            drawLayoutCentered(c, body, w, h * 0.46f)
-            val y = h * 0.46f + body.height / 2f + 70f
-            centeredText(c, "— ❦ —", w / 2f, y, serif, 34f, gold)
-            centeredText(c, q.author.ifBlank { "" }, w / 2f, y + 64f, sansBold, 36f, gold, letterSpacing = 0.08f)
-            centeredText(c, q.bookTitle, w / 2f, y + 112f, serifItalic, 30f, 0xCCFFFFFF.toInt())
-            footer(c, w, h, pad, sans, 0xB3FFFFFF.toInt(), gold)
-        }
-
-        ArtStyle.SUNRISE -> {
-            gradient(c, w, h, intArrayOf(0xFFFF7A00.toInt(), 0xFFFF3D7F.toInt(), 0xFF6D28D9.toInt()), diagonal = true)
-            glow(c, w * 0.15f, h * 0.1f, w * 0.6f, 0x66FFD54F)
-            glow(c, w * 0.95f, h * 0.85f, w * 0.7f, 0x553B82F6)
-            centeredText(c, "“", w * 0.22f, h * 0.36f, sansBold, w * 0.55f, 0x2EFFFFFF)
-            val body = fitText(q.text, if (lang == "en") sansBold else serif, (w - pad * 2f).toInt(), (h * 0.55f).toInt(), 70f, WHITE, Layout.Alignment.ALIGN_NORMAL, 1.22f)
-            val top = maxOf(h * 0.2f, (h - body.height - 180f) / 2f)
-            c.save(); c.translate(pad, top); body.draw(c); c.restore()
-            val y = top + body.height + 70f
-            val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33FFFFFF }
-            val by = "— ${q.author.ifBlank { q.bookTitle }}"
-            val tp = textPaint(sansBold, 34f, WHITE)
-            c.drawRoundRect(RectF(pad, y - 44f, pad + tp.measureText(by) + 56f, y + 22f), 40f, 40f, pill)
-            c.drawText(by, pad + 28f, y, tp)
-            if (q.author.isNotBlank()) c.drawText(ellipsize(q.bookTitle, textPaint(sans, 30f, 0xE6FFFFFF.toInt()), w - pad * 2f), pad, y + 72f, textPaint(sans, 30f, 0xE6FFFFFF.toInt()))
-            footer(c, w, h, pad, sans, 0xCCFFFFFF.toInt(), WHITE)
-        }
-
-        ArtStyle.INK_PAPER -> {
-            c.drawColor(com.solerunner26.zeusreader.ui.theme.ArtPalette.PAPER)
-            paperGrain(c, w, h)
-            val ink = 0xFF23211F.toInt()
-            val red = 0xFFB23A2E.toInt()
-            val rule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; strokeWidth = 2f; alpha = 120 }
-            c.drawLine(pad, pad * 1.6f, w - pad, pad * 1.6f, rule)
-            c.drawText(q.bookTitle.uppercase(), pad, pad * 1.35f, textPaint(sans, 26f, ink).apply { letterSpacing = 0.18f; alpha = 190 })
-            val body = fitText(q.text, serif, (w - pad * 2f).toInt(), (h * 0.56f).toInt(), 60f, ink, Layout.Alignment.ALIGN_NORMAL, 1.38f)
-            val top = maxOf(h * 0.2f, (h - body.height - 160f) / 2f)
-            c.save(); c.translate(pad, top); body.draw(c); c.restore()
-            val y = top + body.height + 80f
-            c.drawText("— ${q.author.ifBlank { "Unknown" }}", pad, y, textPaint(serifItalic, 38f, ink))
-            // Wax seal with the author's initial
-            val sealX = w - pad - 70f
-            val sealY = h - pad - 150f
-            c.drawCircle(sealX, sealY, 72f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = red })
-            c.drawCircle(sealX, sealY, 56f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.style = Paint.Style.STROKE; strokeWidth = 3f; color = 0x66FFFFFF })
-            centeredText(c, (q.author.firstOrNull() ?: q.bookTitle.firstOrNull() ?: 'Z').uppercase(), sealX, sealY + 22f, serif, 60f, 0xFFF6EEDC.toInt())
-            footer(c, w, h, pad, sans, 0x99231F1C.toInt(), red)
-        }
-
-        ArtStyle.TITLE_GLOW -> {
-            return renderShareCardBitmap(context, q.text, q.bookTitle, q.author, lang, 30f, CardStyle.TITLE_BLUR, size, cover).bitmap
-        }
-
-        ArtStyle.POLAROID -> {
-            gradient(c, w, h, intArrayOf(0xFF1E1B2E.toInt(), 0xFF2B2640.toInt()))
-            stars(c, w, h, 0x33FFFFFF, 40)
-            val photoW = w * 0.48f
-            val photoH = photoW * 1.05f
-            c.save()
-            c.rotate(-4f, w / 2f, h * 0.27f)
-            val frame = RectF(w / 2f - photoW / 2f - 22f, h * 0.06f, w / 2f + photoW / 2f + 22f, h * 0.06f + photoH + 110f)
-            c.drawRoundRect(frame, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFAFAF7.toInt(); setShadowLayer(30f, 0f, 14f, 0x66000000) })
-            val photo = RectF(frame.left + 22f, frame.top + 22f, frame.right - 22f, frame.top + 22f + photoH)
-            if (cover != null) {
-                c.drawBitmap(cover, centerCrop(cover, photo.width() / photo.height()), photo, Paint(Paint.FILTER_BITMAP_FLAG))
-            } else {
-                c.drawRect(photo, Paint().apply { shader = LinearGradient(photo.left, photo.top, photo.right, photo.bottom, 0xFFFF7A00.toInt(), 0xFF6D28D9.toInt(), Shader.TileMode.CLAMP) })
-                val t = fitText(q.bookTitle, sansBold, (photo.width() - 60f).toInt(), (photo.height() - 60f).toInt(), 64f, WHITE, Layout.Alignment.ALIGN_CENTER, 1.1f)
-                c.save(); c.translate(photo.left + 30f, photo.centerY() - t.height / 2f); t.draw(c); c.restore()
-            }
-            centeredText(c, ellipsize(q.bookTitle, textPaint(serifItalic, 34f, 0xFF333333.toInt()), photo.width()), w / 2f, frame.bottom - 40f, serifItalic, 34f, 0xFF333333.toInt())
-            c.restore()
-            val body = fitText(q.text, serif, (w - pad * 2f).toInt(), (h * 0.24f).toInt(), 50f, WHITE, Layout.Alignment.ALIGN_CENTER, 1.3f)
-            drawLayoutCentered(c, body, w, h * 0.76f)
-            centeredText(c, if (q.author.isNotBlank()) "— ${q.author}" else "", w / 2f, h * 0.76f + body.height / 2f + 56f, sansBold, 32f, 0xFFFFC56B.toInt())
-            footer(c, w, h, pad, sans, 0xB3FFFFFF.toInt(), 0xFFFFC56B.toInt())
-        }
+        ArtStyle.PAPERBACK -> paperback(c, w, h, tall, text, card, f, accent, context)
+        ArtStyle.BOOK_PAGE -> bookPage(c, w, h, tall, text, card, f, accent, lang, context)
+        ArtStyle.HIGHLIGHTER -> highlighter(c, w, h, tall, text, card, f, accent, context)
+        ArtStyle.INDEX_CARD -> indexCard(c, w, h, text, card, f, accent, context)
+        ArtStyle.LIBRARY_CARD -> libraryCard(c, w, h, tall, text, card, f, accent, context)
+        ArtStyle.OWL_FRAME -> owlFrame(c, w, h, tall, text, card, f, accent, context)
     }
     return bmp
+}
+
+private data class Credit(val author: String, val title: String)
+
+/* ------------------------------------------------------------------ designs */
+
+private fun paperback(c: Canvas, w: Int, h: Int, tall: Float, text: String, cr: Credit, f: Fonts, a: CardAccent, ctx: Context?) {
+    c.drawColor(ArtPalette.CREAM)
+    grain(c, w, h, 2600)
+    val spine = w * 0.05f
+    c.drawRect(0f, 0f, spine, h.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, 0f, h.toFloat(), a.strong, a.soft, Shader.TileMode.CLAMP) })
+    c.drawRect(spine, 0f, spine + 5f, h.toFloat(), Paint().apply { color = 0x22000000 })
+    val left = spine + 92f
+    val right = w - 92f
+    val maxW = (right - left).toInt()
+    val markSize = 230f
+    val attrH = creditHeight(cr)
+    val maxQuoteH = (h - 190f - 230f - markSize * 0.55f - attrH - 90f).toInt()
+    val body = fitText(text, f.serif, maxW, maxQuoteH, if (tall > 1.5f) 92f else 74f, ArtPalette.INK, Layout.Alignment.ALIGN_NORMAL, 1.28f)
+    val blockH = markSize * 0.55f + body.height + 56f + 6f + 40f + attrH
+    var y = ((h - 120f) - blockH) / 2f + 20f
+    // Hanging quote mark in the accent colour.
+    c.drawText("“", left - 12f, y + markSize * 0.78f, textPaint(f.serif, markSize, a.strong))
+    y += markSize * 0.55f
+    drawLayout(c, body, left, y)
+    y += body.height + 56f
+    c.drawRoundRect(RectF(left, y, left + 96f, y + 7f), 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = a.strong })
+    y += 6f + 40f
+    drawCredit(c, cr, left, y, maxW.toFloat(), f, ArtPalette.INK, ArtPalette.INK_SOFT, Paint.Align.LEFT)
+    owlSignature(c, ctx, left, h - 78f, f, ArtPalette.INK_SOFT, Paint.Align.LEFT, w)
+}
+
+private fun bookPage(c: Canvas, w: Int, h: Int, tall: Float, text: String, cr: Credit, f: Fonts, a: CardAccent, lang: String, ctx: Context?) {
+    c.drawColor(ArtPalette.PAGE)
+    grain(c, w, h, 1800)
+    // Gutter shadow on the left, like the inside edge of a real book.
+    c.drawRect(0f, 0f, 70f, h.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, 70f, 0f, 0x26000000, 0, Shader.TileMode.CLAMP) })
+    val left = 110f
+    val right = w - 100f
+    val maxW = (right - left).toInt()
+    // Running head: title left, author right, hairline beneath.
+    val headY = 118f
+    val headP = textPaint(f.heavy, 24f, ArtPalette.INK_SOFT).apply { letterSpacing = 0.18f }
+    c.drawText(ellipsize(cr.title.uppercase(), headP, maxW * 0.58f), left, headY, headP)
+    val authP = textPaint(f.italic, 27f, ArtPalette.INK_SOFT).apply { textAlign = Paint.Align.RIGHT }
+    c.drawText(ellipsize(cr.author, authP, maxW * 0.4f), right, headY, authP)
+    c.drawLine(left, headY + 26f, right, headY + 26f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.RULE; strokeWidth = 2f })
+
+    val top = headY + 110f
+    val bottomLimit = h - 230f
+    val dropCap = lang == "en" && text.length >= 60 && text.first().isLetter()
+    val start = if (tall > 1.5f) 66f else 56f
+    var size = start
+    var layout: StaticLayout
+    var capSize = 0f
+    var shown = text
+    while (true) {
+        val built = buildBookLayout(shown, f, size, maxW, dropCap)
+        layout = built.first
+        capSize = built.second
+        if (layout.height <= bottomLimit - top || (size <= 30f && shown.length < 60)) break
+        if (size > 30f) size -= 3f else shown = shown.take((shown.length * 0.88f).toInt()).trimEnd() + "…"
+    }
+    // Sit the paragraph in the optical centre of the page rather than hugging the running head.
+    val bodyTop = top + maxOf(0f, ((bottomLimit - top) - layout.height) * 0.42f)
+    drawLayout(c, layout, left, bodyTop)
+    if (dropCap && capSize > 0f) {
+        val baseline = bodyTop + layout.getLineBaseline(minOf(2, layout.lineCount - 1))
+        c.drawText(shown.first().uppercase(), left - 4f, baseline, textPaint(f.serif, capSize, a.ink))
+    }
+    // Folio ornament and credit at the foot of the page.
+    val footY = bodyTop + layout.height + 80f
+    val orn = textPaint(f.serif, 40f, a.ink).apply { textAlign = Paint.Align.CENTER }
+    c.drawText("❦", w / 2f, minOf(footY, h - 150f), orn)
+    owlSignature(c, ctx, left, h - 70f, f, ArtPalette.INK_SOFT, Paint.Align.LEFT, w)
+}
+
+/** Body text with room for a three-line drop cap; returns the layout and the cap's font size. */
+private fun buildBookLayout(text: String, f: Fonts, size: Float, maxW: Int, dropCap: Boolean): Pair<StaticLayout, Float> {
+    val p = textPaint(f.book, size, ArtPalette.INK)
+    // Justify only real paragraphs: on a few short lines it opens ugly gaps between words.
+    val justify = text.length > 220
+    if (!dropCap) return layoutOf(text, p, maxW, Layout.Alignment.ALIGN_NORMAL, 1.45f, justify = justify) to 0f
+    val lineH = size * 1.45f
+    val capSize = (lineH * 2f + size * 0.72f) / 0.7f
+    val capW = textPaint(f.serif, capSize, ArtPalette.INK).measureText(text.first().uppercase()) + 18f
+    val rest = SpannableString(text.drop(1))
+    rest.setSpan(object : LeadingMarginSpan.LeadingMarginSpan2 {
+        override fun getLeadingMargin(first: Boolean) = if (first) capW.toInt() else 0
+        override fun drawLeadingMargin(c: Canvas?, p: Paint?, x: Int, dir: Int, top: Int, baseline: Int, bottom: Int, text: CharSequence?, start: Int, end: Int, first: Boolean, layout: Layout?) {}
+        override fun getLeadingMarginLineCount() = 3
+    }, 0, rest.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    return layoutOf(rest, p, maxW, Layout.Alignment.ALIGN_NORMAL, 1.45f, justify = justify) to capSize
+}
+
+private fun highlighter(c: Canvas, w: Int, h: Int, tall: Float, text: String, cr: Credit, f: Fonts, a: CardAccent, ctx: Context?) {
+    c.drawColor(ArtPalette.WHITE)
+    // Faint dot grid, like a notebook page.
+    val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x14000000 }
+    var gy = 40f
+    while (gy < h) { var gx = 40f; while (gx < w) { c.drawCircle(gx, gy, 2.2f, dot); gx += 48f }; gy += 48f }
+    val left = 100f
+    val maxW = (w - 200f).toInt()
+    val attrH = creditHeight(cr)
+    val body = fitText(text, f.bold, maxW, (h - 300f - 170f - attrH).toInt(), if (tall > 1.5f) 88f else 70f, ArtPalette.INK, Layout.Alignment.ALIGN_NORMAL, 1.42f)
+    val blockH = 70f + body.height + 64f + attrH
+    var y = ((h - 140f) - blockH) / 2f + 10f
+    val eyebrow = textPaint(f.heavy, 26f, a.ink).apply { letterSpacing = 0.2f }
+    c.drawText("A LINE I LOVED", left, y + 26f, eyebrow)
+    y += 70f
+    // Marker strokes behind each line, slightly uneven like a real highlighter.
+    val rnd = Random(text.hashCode())
+    val marker = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = a.marker; alpha = 235 }
+    val ts = body.paint.textSize
+    for (i in 0 until body.lineCount) {
+        val base = y + body.getLineBaseline(i)
+        val l = left + body.getLineLeft(i) - 14f
+        val r = left + body.getLineRight(i) + 14f
+        c.save()
+        c.rotate((rnd.nextFloat() - 0.5f) * 1.2f, (l + r) / 2f, base)
+        c.drawRoundRect(RectF(l, base - ts * 0.58f, r, base + ts * 0.2f), 12f, 12f, marker)
+        c.restore()
+    }
+    drawLayout(c, body, left, y)
+    y += body.height + 64f
+    drawCredit(c, cr, left, y, maxW.toFloat(), f, ArtPalette.INK, ArtPalette.INK_SOFT, Paint.Align.LEFT, dash = true)
+    owlSignature(c, ctx, left, h - 70f, f, ArtPalette.INK_SOFT, Paint.Align.LEFT, w)
+    // Bolt reading in the corner.
+    owlBitmap(ctx, withBook = true)?.let { owl -> drawOwl(c, owl, w - 250f, h - 330f, 300f) }
+}
+
+private fun indexCard(c: Canvas, w: Int, h: Int, text: String, cr: Credit, f: Fonts, a: CardAccent, ctx: Context?) {
+    c.drawColor(a.wash)
+    grain(c, w, h, 1500)
+    val card = RectF(70f, 90f, w - 70f, h - 170f)
+    c.save()
+    c.rotate(-1.2f, w / 2f, h / 2f)
+    c.drawRoundRect(card, 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.CARD; setShadowLayer(34f, 0f, 16f, ArtPalette.SHADOW) })
+    val marginX = card.left + 110f
+    val headerY = card.top + 128f
+    // Header: title in caps, then the red double rule.
+    val headP = textPaint(f.heavy, 28f, ArtPalette.INK).apply { letterSpacing = 0.12f }
+    c.drawText(ellipsize(cr.title.ifBlank { "From my reading" }.uppercase(), headP, card.width() - 160f), marginX, headerY - 30f, headP)
+    val red = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.MARGIN_RED; strokeWidth = 2.5f }
+    c.drawLine(card.left, headerY, card.right, headerY, red)
+    c.drawLine(card.left, headerY + 7f, card.right, headerY + 7f, red)
+    c.drawLine(marginX - 26f, card.top, marginX - 26f, card.bottom, red)
+    // Pick the biggest rule spacing at which the whole quote sits on the lines.
+    val maxW = (card.right - 60f - marginX).toInt()
+    val firstRule = headerY + 7f
+    val linesBottom = card.bottom - 40f
+    var spacing = if (h.toFloat() / w > 1.5f) 120f else 96f
+    var layout: StaticLayout
+    var shown = text
+    while (true) {
+        val ts = spacing * 0.56f
+        val p = textPaint(f.book, ts, ArtPalette.INK)
+        val natural = p.fontMetrics.let { it.descent - it.ascent }
+        layout = layoutOf(shown, p, maxW, Layout.Alignment.ALIGN_NORMAL, 1f, add = spacing - natural)
+        val linesAvailable = ((linesBottom - firstRule) / spacing).toInt() - 2
+        if (layout.lineCount <= linesAvailable) break
+        if (spacing > 40f) spacing -= 4f else { shown = shown.take((shown.length * 0.88f).toInt()).trimEnd() + "…"; if (shown.length < 40) break }
+    }
+    val rule = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.RULE_BLUE; strokeWidth = 2f }
+    var ry = firstRule + spacing
+    while (ry < linesBottom) { c.drawLine(card.left, ry, card.right, ry, rule); ry += spacing }
+    // Baseline of line i sits 10 px above rule i+1.
+    val top = firstRule + spacing - 10f - layout.getLineBaseline(0)
+    drawLayout(c, layout, marginX, top)
+    val creditBase = firstRule + spacing * (layout.lineCount + 2) - 10f
+    if (cr.author.isNotBlank()) {
+        val ap = textPaint(f.italic, spacing * 0.56f, a.ink).apply { textAlign = Paint.Align.RIGHT }
+        c.drawText(ellipsize("— ${cr.author}", ap, card.width() - 200f), card.right - 60f, creditBase, ap)
+    }
+    c.restore()
+    owlSignature(c, ctx, 90f, h - 62f, f, ArtPalette.INK_SOFT, Paint.Align.LEFT, w)
+}
+
+private fun libraryCard(c: Canvas, w: Int, h: Int, tall: Float, text: String, cr: Credit, f: Fonts, a: CardAccent, ctx: Context?) {
+    c.drawColor(ArtPalette.MANILA)
+    val rnd = Random(5)
+    val fiber = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x147A5A2E; strokeWidth = 1.4f }
+    repeat(900) {
+        val x = rnd.nextFloat() * w
+        val y = rnd.nextFloat() * h
+        c.drawLine(x, y, x + rnd.nextFloat() * 18f - 9f, y + rnd.nextFloat() * 6f - 3f, fiber)
+    }
+    val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = ArtPalette.BROWN_SOFT; strokeWidth = 3f }
+    c.drawRect(RectF(48f, 48f, w - 48f, h - 48f), frame)
+    c.drawRect(RectF(60f, 60f, w - 60f, h - 60f), frame.apply { strokeWidth = 1.2f })
+    val cx = w / 2f
+    c.drawText("ZEUSREADER LENDING LIBRARY", cx, 150f, textPaint(f.heavy, 30f, ArtPalette.BROWN).apply { letterSpacing = 0.2f; textAlign = Paint.Align.CENTER })
+    c.drawText("a card of borrowed wisdom", cx, 196f, textPaint(f.italic, 28f, ArtPalette.BROWN_SOFT).apply { textAlign = Paint.Align.CENTER })
+    val left = 120f
+    val right = w - 120f
+    var y = 290f
+    val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.BROWN_SOFT; strokeWidth = 1.6f }
+    listOf("TITLE" to cr.title.ifBlank { "—" }, "AUTHOR" to cr.author.ifBlank { "—" }).forEach { (label, value) ->
+        c.drawText(label, left, y, textPaint(f.heavy, 22f, ArtPalette.BROWN_SOFT).apply { letterSpacing = 0.16f })
+        val vp = textPaint(f.serif, 38f, ArtPalette.BROWN)
+        c.drawText(ellipsize(value, vp, right - left - 170f), left + 170f, y, vp)
+        c.drawLine(left + 160f, y + 14f, right, y + 14f, line)
+        y += 86f
+    }
+    // The quote, with typographic quotes, above the stamp.
+    val stampR = 128f
+    val bottom = h - 120f - stampR * 2f - 30f
+    val body = fitText("“$text”", f.serif, (right - left).toInt(), (bottom - y - 40f).toInt(), if (tall > 1.5f) 76f else 60f, ArtPalette.BROWN, Layout.Alignment.ALIGN_NORMAL, 1.34f)
+    val by = y + 30f + ((bottom - y - 40f) - body.height) / 2f
+    drawLayout(c, body, left, by)
+    stamp(c, w - 120f - stampR, h - 110f - stampR, stampR, f)
+    owlSignature(c, ctx, left, h - 92f, f, ArtPalette.BROWN_SOFT, Paint.Align.LEFT, w)
+}
+
+private fun stamp(c: Canvas, x: Float, y: Float, r: Float, f: Fonts) {
+    c.save()
+    c.rotate(-14f, x, y)
+    val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = ArtPalette.STAMP_RED; alpha = 215 }
+    c.drawCircle(x, y, r, ink.apply { strokeWidth = 6f })
+    c.drawCircle(x, y, r - 46f, ink.apply { strokeWidth = 3f })
+    val ring = Path().apply { addCircle(x, y, r - 30f, Path.Direction.CW) }
+    val tp = textPaint(f.heavy, 22f, ArtPalette.STAMP_RED).apply { alpha = 215; letterSpacing = 0.1f }
+    c.drawTextOnPath("★ READ & LOVED ★ ZEUSREADER", ring, 0f, 8f, tp)
+    val date = SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(Date()).uppercase()
+    c.drawText(date, x, y + 9f, textPaint(f.heavy, 21f, ArtPalette.STAMP_RED).apply { alpha = 215; textAlign = Paint.Align.CENTER })
+    c.restore()
+}
+
+private fun owlFrame(c: Canvas, w: Int, h: Int, tall: Float, text: String, cr: Credit, f: Fonts, a: CardAccent, ctx: Context?) {
+    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), a.strong, a.soft, Shader.TileMode.CLAMP) })
+    glowAt(c, w * 0.85f, h * 0.12f, w * 0.5f, 0x55FFFFFF)
+    glowAt(c, w * 0.1f, h * 0.9f, w * 0.6f, 0x44FFFFFF)
+    val owlSize = 760f
+    val cardTop = if (tall > 1.5f) h * 0.26f else 300f
+    // Bolt stands behind the card so only his head and shoulders peek over the top edge.
+    owlBitmap(ctx, withBook = false)?.let { owl -> drawOwl(c, owl, w / 2f - owlSize / 2f, cardTop - owlSize * 0.545f, owlSize) }
+    val card = RectF(70f, cardTop, w - 70f, h - 130f)
+    c.drawRoundRect(card, 52f, 52f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ArtPalette.WHITE; setShadowLayer(40f, 0f, 18f, ArtPalette.SHADOW) })
+    val maxW = (card.width() - 150f).toInt()
+    val attrH = creditHeight(cr)
+    val body = fitText(text, f.serif, maxW, (card.height() - 170f - attrH - 70f).toInt(), if (tall > 1.5f) 84f else 64f, ArtPalette.INK, Layout.Alignment.ALIGN_CENTER, 1.3f)
+    val blockH = 70f + body.height + 52f + attrH
+    var y = card.top + (card.height() - blockH) / 2f
+    c.drawText("“", w / 2f, y + 96f, textPaint(f.serif, 150f, a.strong).apply { textAlign = Paint.Align.CENTER })
+    y += 70f
+    drawLayout(c, body, w / 2f - body.width / 2f, y)
+    y += body.height + 52f
+    drawCredit(c, cr, w / 2f, y, maxW.toFloat(), f, ArtPalette.INK, ArtPalette.INK_SOFT, Paint.Align.CENTER)
+    val brand = textPaint(f.heavy, 28f, ArtPalette.INK).apply { letterSpacing = 0.2f; textAlign = Paint.Align.CENTER }
+    c.drawText("ZEUSREADER", w / 2f, h - 56f, brand)
+}
+
+/* ------------------------------------------------------------------ shared pieces */
+
+private fun creditHeight(cr: Credit): Float = (if (cr.author.isNotBlank()) 44f else 0f) + (if (cr.title.isNotBlank()) 46f else 0f)
+
+/** "AUTHOR NAME" in tracked caps, then the book title in italic serif beneath. */
+private fun drawCredit(c: Canvas, cr: Credit, x: Float, top: Float, maxW: Float, f: Fonts, ink: Int, soft: Int, align: Paint.Align, dash: Boolean = false) {
+    var y = top
+    if (cr.author.isNotBlank()) {
+        val p = textPaint(f.heavy, 30f, ink).apply { letterSpacing = 0.14f; textAlign = align }
+        val label = (if (dash) "— " else "") + cr.author.uppercase()
+        c.drawText(ellipsize(label, p, maxW), x, y + 30f, p)
+        y += 44f
+    }
+    if (cr.title.isNotBlank()) {
+        val p = textPaint(f.italic, 34f, soft).apply { textAlign = align }
+        c.drawText(ellipsize(cr.title, p, maxW), x, y + 34f, p)
+    }
+}
+
+/** Small Bolt + wordmark: the signature on every card. */
+private fun owlSignature(c: Canvas, ctx: Context?, x: Float, baseline: Float, f: Fonts, color: Int, align: Paint.Align, w: Int) {
+    val owl = owlBitmap(ctx, withBook = false)
+    val label = textPaint(f.heavy, 24f, color).apply { letterSpacing = 0.2f }
+    val text = "ZEUSREADER"
+    val tw = label.measureText(text)
+    val owlSize = 96f
+    val total = (if (owl != null) owlSize * 0.62f + 10f else 0f) + tw
+    val startX = when (align) { Paint.Align.CENTER -> w / 2f - total / 2f; Paint.Align.RIGHT -> x - total; else -> x }
+    var cx = startX
+    if (owl != null) {
+        // Crop the frame's empty margins so the little owl lines up with the text.
+        drawOwl(c, owl, cx - owlSize * 0.19f, baseline - owlSize * 0.86f, owlSize)
+        cx += owlSize * 0.62f + 10f
+    }
+    c.drawText(text, cx, baseline, label)
+}
+
+private fun drawOwl(c: Canvas, owl: Bitmap, left: Float, top: Float, size: Float) {
+    c.drawBitmap(owl, null, RectF(left, top, left + size, top + size), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+}
+
+@Volatile private var owlPlain: Bitmap? = null
+@Volatile private var owlReading: Bitmap? = null
+
+/** Bolt's front frame from the 3D renders (optionally holding the open book). */
+private fun owlBitmap(ctx: Context?, withBook: Boolean): Bitmap? {
+    if (ctx == null) return null
+    (if (withBook) owlReading else owlPlain)?.let { return it }
+    return runCatching {
+        val base = ctx.assets.open("owl/owl/classic/00.webp").use { BitmapFactory.decodeStream(it) } ?: return null
+        val out = base.copy(Bitmap.Config.ARGB_8888, true)
+        if (withBook) {
+            ctx.assets.open("owl/acc/relic_book/00.webp").use { BitmapFactory.decodeStream(it) }?.let { book ->
+                Canvas(out).drawBitmap(book, null, Rect(0, 0, out.width, out.height), Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+        }
+        out.also { if (withBook) owlReading = it else owlPlain = it }
+    }.getOrNull()
 }
 
 private fun font(context: Context?, res: Int, fallback: Typeface): Typeface =
@@ -145,74 +423,46 @@ private fun font(context: Context?, res: Int, fallback: Typeface): Typeface =
 
 private fun textPaint(tf: Typeface, size: Float, color: Int) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = size; this.color = color }
 
-private fun gradient(c: Canvas, w: Int, h: Int, colors: IntArray, diagonal: Boolean = false) {
-    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply {
-        shader = LinearGradient(0f, 0f, if (diagonal) w.toFloat() else 0f, h.toFloat(), colors, null, Shader.TileMode.CLAMP)
-    })
+private fun grain(c: Canvas, w: Int, h: Int, n: Int) {
+    val rnd = Random(11)
+    val p = Paint().apply { color = ArtPalette.GRAIN }
+    repeat(n) { c.drawPoint(rnd.nextFloat() * w, rnd.nextFloat() * h, p) }
 }
 
-private fun glow(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
+private fun glowAt(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
     c.drawCircle(x, y, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = RadialGradient(x, y, r, color, 0, Shader.TileMode.CLAMP) })
 }
 
-private fun stars(c: Canvas, w: Int, h: Int, color: Int, n: Int) {
-    val rnd = Random(7)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; maskFilter = BlurMaskFilter(1.5f, BlurMaskFilter.Blur.NORMAL) }
-    repeat(n) { c.drawCircle(rnd.nextFloat() * w, rnd.nextFloat() * h, 1f + rnd.nextFloat() * 2.4f, p) }
+private fun ellipsize(text: String, p: TextPaint, max: Float) = TextUtils.ellipsize(text, p, max, TextUtils.TruncateAt.END).toString()
+
+private fun layoutOf(text: CharSequence, p: TextPaint, maxW: Int, align: Layout.Alignment, spacing: Float, justify: Boolean = false, add: Float = 0f): StaticLayout {
+    val b = StaticLayout.Builder.obtain(text, 0, text.length, p, maxW)
+        .setAlignment(align)
+        .setLineSpacing(add, spacing)
+        .setIncludePad(false)
+        .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
+        .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
+    if (justify && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) b.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+    return b.build()
 }
 
-private fun paperGrain(c: Canvas, w: Int, h: Int) {
-    val rnd = Random(11)
-    val p = Paint().apply { color = 0x14000000 }
-    repeat(5000) { c.drawPoint(rnd.nextFloat() * w, rnd.nextFloat() * h, p) }
-    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), Paint().apply {
-        shader = RadialGradient(w / 2f, h / 2f, h * 0.75f, 0, 0x22704A1E, Shader.TileMode.CLAMP)
-    })
-}
-
-private fun centeredText(c: Canvas, text: String, x: Float, y: Float, tf: Typeface, size: Float, color: Int, letterSpacing: Float = 0f) {
-    if (text.isBlank()) return
-    val p = textPaint(tf, size, color).apply { this.letterSpacing = letterSpacing; textAlign = Paint.Align.CENTER }
-    c.drawText(text, x, y, p)
-}
-
-private fun ellipsize(text: String, p: TextPaint, max: Float) = android.text.TextUtils.ellipsize(text, p, max, android.text.TextUtils.TruncateAt.END).toString()
-
-/** Largest font size (down to 26 px) at which [text] fits in [maxW]×[maxH]. */
+/** Largest font size (down to 30 px) at which [text] fits in [maxW]×[maxH]; trims with "…" only as a last resort. */
 private fun fitText(text: String, tf: Typeface, maxW: Int, maxH: Int, start: Float, color: Int, align: Layout.Alignment, spacing: Float): StaticLayout {
     var size = start
     var shown = text.trim()
     while (true) {
-        val p = textPaint(tf, size, color)
-        val l = StaticLayout.Builder.obtain(shown, 0, shown.length, p, maxW).setAlignment(align).setLineSpacing(0f, spacing).setIncludePad(false).build()
+        val l = layoutOf(shown, textPaint(tf, size, color), maxW, align, spacing)
         if (l.height <= maxH) return l
-        if (size > 26f) size -= 3f else {
+        if (size > 30f) size -= 2f else {
             if (shown.length < 40) return l
-            shown = shown.take((shown.length * 0.85f).toInt()).trimEnd() + "…"
+            shown = shown.take((shown.length * 0.88f).toInt()).trimEnd() + "…"
         }
     }
 }
 
-private fun drawLayoutCentered(c: Canvas, l: StaticLayout, w: Int, centerY: Float) {
-    c.save(); c.translate((w - l.width) / 2f, centerY - l.height / 2f); l.draw(c); c.restore()
+private fun drawLayout(c: Canvas, l: StaticLayout, x: Float, y: Float) {
+    c.save(); c.translate(x, y); l.draw(c); c.restore()
 }
 
-private fun centerCrop(src: Bitmap, aspect: Float): Rect {
-    val srcAspect = src.width.toFloat() / src.height
-    return if (srcAspect > aspect) {
-        val cw = (src.height * aspect).toInt()
-        Rect((src.width - cw) / 2, 0, (src.width + cw) / 2, src.height)
-    } else {
-        val ch = (src.width / aspect).toInt()
-        Rect(0, (src.height - ch) / 2, src.width, (src.height + ch) / 2)
-    }
-}
-
-/** Footer on every card: brand + a nudge to keep reading. */
-private fun footer(c: Canvas, w: Int, h: Int, pad: Float, tf: Typeface, color: Int, accent: Int) {
-    val y = h - pad * 0.95f
-    val brand = textPaint(tf, 26f, accent).apply { letterSpacing = 0.14f }
-    c.drawText("ZEUSREADER", pad, y, brand)
-    val nudge = textPaint(tf, 24f, color).apply { textAlign = Paint.Align.RIGHT }
-    c.drawText("Found a line you love? Keep reading.", w - pad, y, nudge)
-}
+/** True when the design will have to shrink the quote a lot (studio shows a gentle hint). */
+fun quoteIsLong(text: String): Boolean = cleanQuoteText(text).length > 420

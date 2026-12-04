@@ -4,31 +4,31 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.FileProvider
 import com.solerunner26.zeusreader.data.local.LibraryBookSummary
 import com.solerunner26.zeusreader.data.local.PassageEntity
-import com.solerunner26.zeusreader.ui.theme.ZeusPack
-import com.solerunner26.zeusreader.ui.theme.ZeusPalette
 import com.solerunner26.zeusreader.ui.theme.ZeusShapes
 import com.solerunner26.zeusreader.ui.theme.ZeusSizes
 import com.solerunner26.zeusreader.ui.theme.ZeusSpacing
@@ -80,12 +80,21 @@ fun quoteShareText(quotes: List<QuoteShare>, collectionName: String? = null): St
  */
 /** The card design the reader picked last (used for one-tap sharing too). */
 object QuoteStylePrefs {
-    fun get(context: Context): ArtStyle = runCatching {
-        ArtStyle.valueOf(context.getSharedPreferences("zeus_quote_style", Context.MODE_PRIVATE).getString("style", ArtStyle.MIDNIGHT_GOLD.name)!!)
-    }.getOrDefault(ArtStyle.MIDNIGHT_GOLD)
+    private fun prefs(context: Context) = context.getSharedPreferences("zeus_quote_style", Context.MODE_PRIVATE)
 
-    fun set(context: Context, style: ArtStyle) =
-        context.getSharedPreferences("zeus_quote_style", Context.MODE_PRIVATE).edit().putString("style", style.name).apply()
+    /** Old dark designs from earlier versions fall back to the light Paperback card. */
+    fun get(context: Context): ArtStyle = runCatching {
+        ArtStyle.valueOf(prefs(context).getString("style", ArtStyle.PAPERBACK.name)!!)
+    }.getOrDefault(ArtStyle.PAPERBACK)
+
+    fun set(context: Context, style: ArtStyle) = prefs(context).edit().putString("style", style.name).apply()
+
+    fun accent(context: Context): com.solerunner26.zeusreader.ui.theme.CardAccent = runCatching {
+        com.solerunner26.zeusreader.ui.theme.CardAccent.valueOf(prefs(context).getString("accent", "SUNSET")!!)
+    }.getOrDefault(com.solerunner26.zeusreader.ui.theme.CardAccent.SUNSET)
+
+    fun setAccent(context: Context, accent: com.solerunner26.zeusreader.ui.theme.CardAccent) =
+        prefs(context).edit().putString("accent", accent.name).apply()
 }
 
 suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Float, collectionName: String? = null, style: ArtStyle = QuoteStylePrefs.get(context)) {
@@ -94,10 +103,7 @@ suspend fun shareQuoteCards(context: Context, quotes: List<QuoteShare>, hue: Flo
         val dir = File(context.cacheDir, "share_cards").apply { mkdirs() }
         dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > STALE_CARD_MS }?.forEach { it.delete() }
         quotes.take(MAX_CARDS_PER_SHARE).mapIndexed { i, q ->
-            val cover = q.coverPath?.takeIf { File(it).exists() }?.let {
-                runCatching { BitmapFactory.decodeFile(it, BitmapFactory.Options().apply { inSampleSize = 2 }) }.getOrNull()
-            }
-            val card = renderArtCard(context, q, style, CardSize.PORTRAIT_4_5, cover)
+            val card = renderArtCard(context, q, style, CardSize.PORTRAIT_4_5, accent = QuoteStylePrefs.accent(context))
             val file = File(dir, "zeus_quote_${System.currentTimeMillis()}_$i.jpg")
             FileOutputStream(file).use { card.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             card.recycle()
@@ -130,41 +136,49 @@ private const val MAX_CARDS_PER_SHARE = 30
 private const val STALE_CARD_MS = 24 * 60 * 60 * 1000L
 
 /**
- * In-app look of a quote card (same idea as the shared image): deep gradient from the theme pack, the
- * book title large and blurred in the background, the quote, then "— Author" and the title.
+ * In-app look of a quote card, matching the shared "Paperback" design: light paper, a coloured spine,
+ * a big accent quote mark, the quote in a reading serif, then the author in tracked caps and the
+ * book title in italics. Always readable (ink on card), in Day and Night.
  */
 @Composable
 fun QuoteCardPreview(quote: QuoteShare, modifier: Modifier = Modifier, maxLines: Int = 6) {
-    val pack = ZeusTheme.colors.pack
+    val c = ZeusTheme.colors
     val type = ZeusTheme.type
-    val bg = Brush.linearGradient(listOf(ZeusPalette.obsidian, pack.g1))
-    Box(
+    Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = ZeusSizes.quoteCardMinHeight)
             .clip(ZeusShapes.card)
-            .background(bg)
+            .background(c.card)
+            .border(ZeusSpacing.hairline, c.line, ZeusShapes.card)
+            .height(IntrinsicSize.Min)
     ) {
-        Text(
-            quote.bookTitle.ifBlank { "ZeusReader" }.uppercase(),
-            style = type.hero.copy(fontWeight = FontWeight.ExtraBold),
-            color = Color.White.copy(alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.34f else 0.12f),
-            maxLines = 3,
-            overflow = TextOverflow.Clip,
-            modifier = Modifier
-                .matchParentSize()
-                .rotate(-8f)
-                .padding(ZeusSpacing.sm)
-                .blur(ZeusSpacing.sm)
+        Box(
+            Modifier
+                .width(ZeusSpacing.sm)
+                .fillMaxHeight()
+                .background(if (c.isEink) Brush.linearGradient(listOf(c.ink, c.ink)) else Brush.verticalGradient(listOf(c.accent, c.accent2)))
         )
-        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.30f)))
-        Column(Modifier.fillMaxWidth().padding(ZeusSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.sm)) {
-            Text("❝", style = type.display, color = pack.g2)
-            Text(quote.text, style = type.quote, color = Color.White, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(ZeusSpacing.cardPadding), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xs)) {
+            Text("“", style = type.display, color = c.accentInk, maxLines = 1)
+            Text(cleanQuoteText(quote.text), style = type.quote, color = c.ink, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
             if (quote.author.isNotBlank()) {
-                Text("— ${quote.author}", style = type.label, color = Color.White.copy(alpha = 0.94f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    quote.author.uppercase(),
+                    style = type.eyebrow,
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = ZeusSpacing.xs)
+                )
             }
-            Text(quote.bookTitle.ifBlank { "Your highlights" }, style = type.caption, color = Color.White.copy(alpha = 0.74f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                quote.bookTitle.ifBlank { "From my reading" },
+                style = type.caption.copy(fontStyle = FontStyle.Italic),
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

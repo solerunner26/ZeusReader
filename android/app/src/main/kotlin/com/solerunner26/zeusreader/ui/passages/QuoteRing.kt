@@ -222,8 +222,7 @@ fun QuoteFocusOverlay(item: RingQuote?, onDismiss: () -> Unit, onShare: (RingQuo
                 var style by remember { mutableStateOf(QuoteStylePrefs.get(context)) }
                 val preview by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, q.id, style) {
                     value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        val cover = q.quote.coverPath?.let { p -> runCatching { android.graphics.BitmapFactory.decodeFile(p, android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }) }.getOrNull() }
-                        renderArtCard(context, q.quote, style, CardSize.PORTRAIT_4_5, cover)
+                        renderArtCard(context, q.quote, style, CardSize.PORTRAIT_4_5, accent = QuoteStylePrefs.accent(context))
                     }
                 }
                 Box(

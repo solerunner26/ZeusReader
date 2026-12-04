@@ -77,7 +77,6 @@ import com.solerunner26.zeusreader.ui.components.ZeusDialog
 import com.solerunner26.zeusreader.ui.components.ZeusLinearProgress
 import com.solerunner26.zeusreader.account.AuthState
 import com.solerunner26.zeusreader.account.UserAccountStore
-import com.solerunner26.zeusreader.mascot.MascotCatalog
 import com.solerunner26.zeusreader.mascot.MascotStore
 import com.solerunner26.zeusreader.ui.account.AccountProfileScreen
 import com.solerunner26.zeusreader.ui.account.LoginScreen
@@ -427,8 +426,8 @@ private val tabs = listOf(
 )
 
 /**
- * Five-slot nav bar: Home, Library, raised glowing Tome-Keeper centre slot
- * (labelled with the companion's name or "My Mascot", live mini avatar with a
+ * Five-slot nav bar: Home, Library, raised glowing centre slot with Bolt the 3D owl
+ * (labelled with the owl's name, live mini avatar with a
  * golden daily-goal progress ring), Words, Me. Slots share width evenly and
  * the active tab gets a filled pill behind its icon.
  */
@@ -440,7 +439,6 @@ private fun ZeusBottomNavBar(
 ) {
     val context = LocalContext.current
     val mascot = remember(currentTop) { MascotStore(context) }
-    val species = MascotCatalog.speciesById(mascot.speciesId)
     val statsVm: StatsViewModel = hiltViewModel()
     val stats by statsVm.uiState.collectAsStateWithLifecycle()
     val goalProgress = if (stats.dailyGoalMinutes > 0) {
@@ -489,13 +487,14 @@ private fun ZeusBottomNavBar(
                         trackColor = c.line,
                         modifier = Modifier.fillMaxSize()
                     )
-                    Text(
-                        if (mascot.hasSelected) species.emoji else "🥚",
-                        style = ZeusTheme.type.title
+                    com.solerunner26.zeusreader.ui.mascot.OwlMascot(
+                        size = ZeusSizes.navCenter - ZeusSpacing.sm,
+                        crop = true,
+                        float = false
                     )
                 }
                 Text(
-                    if (mascot.hasSelected) mascot.displayName.take(12) else "My Mascot",
+                    mascot.displayName.take(12),
                     style = ZeusTheme.type.caption,
                     color = if (centerSelected) c.accentInk else c.muted,
                     maxLines = 1,

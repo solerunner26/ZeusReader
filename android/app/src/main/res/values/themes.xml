@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.ZeusReader" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.ZeusReader" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- Shown while the app starts (Android 8–11); Compose draws over it. -->
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+
+    <!-- The reading page is never decorated: plain canvas while a book opens. -->
+    <style name="Theme.ZeusReader.Reader">
+        <item name="android:windowBackground">@color/splash_canvas</item>
+    </style>
 </resources>

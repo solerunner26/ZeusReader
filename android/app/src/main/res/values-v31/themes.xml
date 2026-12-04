@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.ZeusReader" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- Android 12+ system splash: Bolt the reading owl instead of the launcher icon. -->
+        <item name="android:windowSplashScreenBackground">@color/splash_canvas</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_owl</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/splash_canvas</item>
+        <item name="android:windowBackground">@color/splash_canvas</item>
+    </style>
+
+    <!-- The reading page is never decorated: plain canvas while a book opens. -->
+    <style name="Theme.ZeusReader.Reader">
+        <item name="android:windowBackground">@color/splash_canvas</item>
+    </style>
+</resources>

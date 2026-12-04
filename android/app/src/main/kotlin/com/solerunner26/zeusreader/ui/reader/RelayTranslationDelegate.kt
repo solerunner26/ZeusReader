@@ -33,10 +33,10 @@ class RelayTranslationDelegate(
     override suspend fun translateBatch(sentences: List<String>, target: StudyTargetLanguage): Result<List<String>> =
         withContext(Dispatchers.IO) {
             if (System.currentTimeMillis() < disabledUntil) return@withContext Result.failure(IllegalStateException("AI translation paused"))
-            val prefs = context.getSharedPreferences("zeus_server_config", Context.MODE_PRIVATE)
-            val base = prefs.getString("server_url", "")?.trimEnd('/').orEmpty()
-            val token = prefs.getString("pairing_token", "").orEmpty()
-            if (base.isBlank() || token.isBlank() || token == LEGACY_PUBLIC_TOKEN) {
+            val cfg = com.solerunner26.zeusreader.ui.online.ServerConfigStore(context).load()
+            val base = cfg.url.trimEnd('/')
+            val token = cfg.token
+            if (base.isBlank() || token.isBlank()) {
                 return@withContext Result.failure(IllegalStateException("No relay configured"))
             }
             // Context from a different book must never bleed into this one.
@@ -81,8 +81,4 @@ class RelayTranslationDelegate(
             }
         }
 
-    companion object {
-        /** Public default that shipped in older builds; never a valid credential. */
-        const val LEGACY_PUBLIC_TOKEN = "zeus-dev-pairing-token"
-    }
 }

@@ -52,7 +52,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.solerunner26.zeusreader.data.local.LibraryBookSummary
-import com.solerunner26.zeusreader.mascot.MascotCatalog
 import com.solerunner26.zeusreader.mascot.MascotStore
 import com.solerunner26.zeusreader.ui.components.Avatar
 import com.solerunner26.zeusreader.ui.components.BoltMascot
@@ -246,32 +245,27 @@ internal fun HomeContent(
 
         item(key = "tomekeeper") {
             val mascot = remember { MascotStore(context) }
-            val species = MascotCatalog.speciesById(mascot.speciesId)
             ZeusCard(modifier = Modifier.fillMaxWidth().staggerIn(4), onClick = onOpenMascot) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
                     Box(
                         Modifier
-                            .size(ZeusSizes.avatar)
+                            .size(ZeusSizes.avatar + ZeusSpacing.md)
                             .clip(ZeusShapes.circle)
                             .background(c.glow),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(if (mascot.hasSelected) species.emoji else "🥚", style = type.headline)
+                        com.solerunner26.zeusreader.ui.mascot.OwlMascot(ZeusSizes.avatar + ZeusSpacing.md, crop = true, float = false)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(ZeusSpacing.xxs)) {
                         Text(
-                            if (mascot.hasSelected) mascot.displayName else "Meet your Tome-Keeper",
+                            mascot.displayName,
                             style = type.label,
                             color = c.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            if (mascot.hasSelected) {
-                                "${species.name} · ${mascot.stage().label} · ${mascot.sparkBalance()} Sparks — reading grows your companion"
-                            } else {
-                                "Choose a mythical companion that evolves as you read"
-                            },
+                            "${mascot.stage().label} · ${mascot.sparkBalance()} Sparks — dress up your reading owl",
                             style = type.caption,
                             color = c.muted,
                             maxLines = 2,
