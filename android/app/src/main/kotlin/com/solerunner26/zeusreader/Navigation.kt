@@ -51,6 +51,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -120,6 +124,8 @@ import com.solerunner26.zeusreader.ui.vocab.VocabularyScreen
 import com.solerunner26.zeusreader.ui.vocab.VocabularyViewModel
 
 private fun openBook(context: Context, book: LibraryBookSummary) {
+    // Reading is not "leaving the app": don't ask for the PIN again when the reader closes.
+    com.solerunner26.zeusreader.account.AppLock.readingStarted()
     context.startActivity(
         ReaderActivity.createIntent(
             context = context,
@@ -143,7 +149,7 @@ fun MainNavigation(
     val mascotStore = remember { MascotStore(context) }
     fun startRoute(): NavKey = when {
         accountStore.authState() == AuthState.NEED_REGISTER -> RegisterRoute
-        accountStore.authState() == AuthState.NEED_LOGIN -> LoginRoute
+        accountStore.authState() == AuthState.NEED_PIN_SETUP -> LoginRoute
         !profile.onboardingDone -> OnboardingRoute
         !mascotStore.hasSelected -> MascotOnboardingRoute
         else -> HomeRoute
@@ -219,7 +225,7 @@ fun MainNavigation(
                 entry<AccountRoute> {
                     AccountProfileScreen(
                         onBack = popOrHome,
-                        onLoggedOut = { goTab(LoginRoute) },
+                        onLoggedOut = { goTab(HomeRoute) },
                         onDeleted = { goTab(RegisterRoute) }
                     )
                 }
@@ -405,6 +411,16 @@ fun MainNavigation(
         }
 
         if (isRootTab && !WindowInsets.isImeVisible) {
+            // Solid backdrop behind the bar: scrolled content fades out above it and never shows through.
+            val canvas = ZeusTheme.colors.canvas
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(ZeusSpacing.navHeight + ZeusSpacing.navInset * 2 + ZeusSpacing.lg + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(0f to canvas.copy(alpha = 0f), 0.22f to canvas.copy(alpha = 0.96f), 0.32f to canvas, 1f to canvas))
+                    .pointerInput(Unit) { detectTapGestures { } }
+            )
             ZeusBottomNavBar(
                 currentTop = currentTop,
                 onSelect = { goTab(it) },
@@ -413,6 +429,12 @@ fun MainNavigation(
                     .navigationBarsPadding()
                     .padding(horizontal = ZeusSpacing.navInset, vertical = ZeusSpacing.navInset)
             )
+        }
+
+        // PIN lock over everything: on each fresh start and after 5 minutes away.
+        val unlocked by com.solerunner26.zeusreader.account.AppLock.unlocked
+        if (!unlocked && accountStore.isRegistered() && accountStore.hasPin()) {
+            com.solerunner26.zeusreader.ui.account.PinLockScreen(onUnlocked = { })
         }
     }
 }

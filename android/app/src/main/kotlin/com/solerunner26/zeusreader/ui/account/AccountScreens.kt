@@ -29,6 +29,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -121,33 +130,54 @@ private fun ProfileFields(
     }
 }
 
+/** Numeric field for PINs and birthdates (digits only, phone keypad). */
+@Composable
+private fun DigitsField(value: String, onChange: (String) -> Unit, label: String, max: Int, secret: Boolean = false) {
+    ZeusTextField(
+        value,
+        { onChange(it.filter { ch -> ch.isDigit() }.take(max)) },
+        label = label,
+        visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = if (secret) androidx.compose.ui.text.input.KeyboardType.NumberPassword else androidx.compose.ui.text.input.KeyboardType.Number
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
 @Composable
 fun RegisterScreen(onRegistered: () -> Unit) {
     val context = LocalContext.current
     val store = remember { UserAccountStore(context) }
     var profile by remember { mutableStateOf(UserProfile()) }
-    var password by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+    var pin2 by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     AccountScaffold(
         title = "Create your account",
-        subtitle = "One quick form and you are ready to read. Everything stays private on this phone."
+        subtitle = "One quick form and a 4-digit PIN. Everything stays private on this phone."
     ) {
         SectionCard(title = "About you") {
             ProfileFields(profile, { profile = it }, showUsername = false)
+            DigitsField(profile.birthDdMmYy, { profile = profile.copy(birthDdMmYy = it) }, "Birthdate (DDMMYY), e.g. 050895", 6)
+            Text("Your mobile number and birthdate let you reset the PIN if you forget it.", style = ZeusTheme.type.caption, color = ZeusTheme.colors.muted)
         }
-        SectionCard(title = "Your login") {
-            ZeusTextField(profile.username, { profile = profile.copy(username = it) }, label = "Choose a username", modifier = Modifier.fillMaxWidth())
-            ZeusTextField(
-                password, { password = it }, label = "Password (min 6 characters)",
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
-            )
+        SectionCard(title = "Your PIN") {
+            DigitsField(pin, { pin = it }, "Create a 4-digit PIN", UserAccountStore.PIN_LENGTH, secret = true)
+            DigitsField(pin2, { pin2 = it }, "Type the PIN again", UserAccountStore.PIN_LENGTH, secret = true)
+            if (pin2.length == UserAccountStore.PIN_LENGTH) {
+                Text(
+                    if (pin == pin2) "✓ PINs match" else "PINs don't match yet",
+                    style = ZeusTheme.type.label,
+                    color = if (pin == pin2) ZeusTheme.colors.ok else ZeusTheme.colors.rose
+                )
+            }
         }
         error?.let { AccountBanner(it, isError = true) }
         PrimaryButton(
-            label = "Register & start reading",
+            label = "Create account & start reading",
             onClick = {
-                val err = store.register(profile, password)
+                val err = store.registerWithPin(profile, pin, pin2)
                 if (err == null) onRegistered() else error = err
             },
             modifier = Modifier.fillMaxWidth()
@@ -155,79 +185,163 @@ fun RegisterScreen(onRegistered: () -> Unit) {
     }
 }
 
+/** Accounts made before PINs existed: confirm the mobile number once and choose a PIN. */
 @Composable
 fun LoginScreen(onLoggedIn: () -> Unit) {
     val context = LocalContext.current
     val store = remember { UserAccountStore(context) }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
     var mobile by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var showRecovery by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
+    var birth by remember { mutableStateOf(store.profile().birthDdMmYy) }
+    var pin by remember { mutableStateOf("") }
+    var pin2 by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
     AccountScaffold(
-        title = "Welcome back",
-        subtitle = "Log in with the username and password you registered with."
+        title = "Switch to a PIN",
+        subtitle = "ZeusReader now opens with a simple 4-digit PIN instead of a username and password."
     ) {
-        SectionCard(title = "Log in") {
-            ZeusTextField(username, { username = it }, label = "Username", modifier = Modifier.fillMaxWidth())
-            ZeusTextField(
-                password, { password = it }, label = "Password",
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth()
-            )
+        SectionCard(title = "Confirm it's you") {
+            DigitsField(mobile, { mobile = it }, "Registered mobile number", 15)
+            DigitsField(birth, { birth = it }, "Birthdate (DDMMYY)", 6)
         }
-        message?.let { AccountBanner(it, isError = isError) }
+        SectionCard(title = "Choose your PIN") {
+            DigitsField(pin, { pin = it }, "New 4-digit PIN", UserAccountStore.PIN_LENGTH, secret = true)
+            DigitsField(pin2, { pin2 = it }, "Type the PIN again", UserAccountStore.PIN_LENGTH, secret = true)
+        }
+        error?.let { AccountBanner(it, isError = true) }
         PrimaryButton(
-            label = "Log in",
+            label = "Save PIN",
             onClick = {
-                if (store.login(username, password)) {
-                    onLoggedIn()
-                } else {
-                    isError = true
-                    val wait = store.lockedForSeconds()
-                    message = if (wait > 0) "Too many wrong tries. Please wait $wait seconds, or use recovery below."
-                    else "Wrong username or password. Try again, or use recovery below."
-                }
+                val err = store.setupPin(mobile, birth, pin, pin2)
+                if (err == null) onLoggedIn() else error = err
             },
             modifier = Modifier.fillMaxWidth()
         )
-        TextAction(
-            if (showRecovery) "Hide recovery" else "Forgot username or password?",
-            onClick = { showRecovery = !showRecovery }
+    }
+}
+
+/**
+ * Full-screen lock: Bolt says hello, four dots and a big number pad. "Forgot PIN?" resets it with the
+ * registered mobile number and birthdate.
+ */
+@Composable
+fun PinLockScreen(onUnlocked: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember { UserAccountStore(context) }
+    val profile = remember { store.profile() }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var entered by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var forgot by remember { mutableStateOf(false) }
+    val shake = remember { androidx.compose.animation.core.Animatable(0f) }
+    val c = ZeusTheme.colors
+    androidx.activity.compose.BackHandler(enabled = true) { if (forgot) forgot = false }
+    if (forgot) {
+        var mobile by remember { mutableStateOf("") }
+        var birth by remember { mutableStateOf("") }
+        var pin by remember { mutableStateOf("") }
+        var pin2 by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AccountScaffold(title = "Reset your PIN", subtitle = "Use the mobile number and birthdate from your profile.") {
+            SectionCard {
+                DigitsField(mobile, { mobile = it }, "Registered mobile number", 15)
+                DigitsField(birth, { birth = it }, "Birthdate (DDMMYY)", 6)
+                DigitsField(pin, { pin = it }, "New 4-digit PIN", UserAccountStore.PIN_LENGTH, secret = true)
+                DigitsField(pin2, { pin2 = it }, "Type the new PIN again", UserAccountStore.PIN_LENGTH, secret = true)
+            }
+            err?.let { AccountBanner(it, isError = true) }
+            PrimaryButton("Reset PIN & open", {
+                val e = store.resetPin(mobile, birth, pin, pin2)
+                if (e == null) onUnlocked() else err = e
+            }, modifier = Modifier.fillMaxWidth())
+            TextAction("Back to PIN", onClick = { forgot = false })
+        }
+        return
+    }
+    fun press(d: String) {
+        if (checking || entered.length >= UserAccountStore.PIN_LENGTH) return
+        entered += d
+        message = null
+        if (entered.length == UserAccountStore.PIN_LENGTH) {
+            checking = true
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { store.unlock(entered) }
+                if (ok) {
+                    onUnlocked()
+                } else {
+                    val wait = store.lockedForSeconds()
+                    message = if (wait > 0) "Too many tries. Wait $wait seconds or reset your PIN." else "Wrong PIN. Try again."
+                    for (x in listOf(18f, -14f, 10f, -6f, 0f)) shake.animateTo(x, androidx.compose.animation.core.tween(55))
+                    entered = ""
+                }
+                checking = false
+            }
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = ZeusSpacing.gutter, vertical = ZeusSpacing.lg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(ZeusSpacing.md)
+    ) {
+        Spacer(Modifier.weight(0.4f))
+        com.solerunner26.zeusreader.ui.mascot.OwlMascot(ZeusSizes.mascotMedium + ZeusSpacing.xl)
+        Text(
+            if (profile.firstName.isNotBlank()) "Welcome back, ${profile.firstName}" else "Welcome back",
+            style = ZeusTheme.type.title,
+            color = c.ink,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
-        if (showRecovery) {
-            SectionCard(title = "Recover with your mobile number") {
-                ZeusTextField(mobile, { mobile = it }, label = "Registered mobile number", modifier = Modifier.fillMaxWidth())
-                SecondaryButton(
-                    label = "Find my username",
-                    onClick = {
-                        val found = store.findUsernameByMobile(mobile)
-                        isError = found == null
-                        message = if (found != null) "Your username is: $found" else "No account matches that mobile number."
-                        if (found != null) username = found
-                    },
-                    icon = Icons.Rounded.Person,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                ZeusTextField(
-                    newPassword, { newPassword = it }, label = "New password",
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                SecondaryButton(
-                    label = "Reset password",
-                    onClick = {
-                        val err = store.resetPassword(username, mobile, newPassword)
-                        isError = err != null
-                        message = err ?: "Password reset. You can log in now."
-                        if (err == null) password = newPassword
-                    },
-                    modifier = Modifier.fillMaxWidth()
+        Text("Enter your PIN", style = ZeusTheme.type.body, color = c.muted)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.lg),
+            modifier = Modifier
+                .graphicsLayer { translationX = shake.value * density }
+                .semantics { contentDescription = "${entered.length} of ${UserAccountStore.PIN_LENGTH} digits entered" }
+        ) {
+            repeat(UserAccountStore.PIN_LENGTH) { i ->
+                Box(
+                    Modifier
+                        .size(ZeusSpacing.md)
+                        .clip(ZeusShapes.circle)
+                        .background(if (i < entered.length) c.accent else c.line)
                 )
             }
         }
+        Box(Modifier.heightIn(min = ZeusSpacing.xl)) {
+            message?.let { Text(it, style = ZeusTheme.type.label, color = c.rose, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+        }
+        Spacer(Modifier.weight(0.2f))
+        val keys = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "", "0", "⌫")
+        keys.chunked(3).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.lg)) {
+                row.forEach { k ->
+                    Box(
+                        Modifier
+                            .size(ZeusSizes.pinKey)
+                            .clip(ZeusShapes.circle)
+                            .then(
+                                if (k.isEmpty()) Modifier
+                                else Modifier
+                                    .background(if (k == "⌫") Color.Transparent else c.card)
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                        if (k == "⌫") { entered = entered.dropLast(1) } else press(k)
+                                    }
+                                    .semantics { contentDescription = if (k == "⌫") "Delete" else k }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (k.isNotEmpty()) Text(k, style = ZeusTheme.type.title, color = c.ink)
+                    }
+                }
+            }
+        }
+        TextAction("Forgot PIN?", onClick = { forgot = true })
+        Spacer(Modifier.weight(0.3f))
     }
 }
 
@@ -270,14 +384,12 @@ fun AccountProfileScreen(
             ) {
                 AvatarPreview(profile = profile, onClick = { picker.launch("image/*") })
                 Text(profile.displayName, style = ZeusTheme.type.headline, color = c.ink)
-                if (profile.username.isNotBlank()) {
-                    Text("@${profile.username}", style = ZeusTheme.type.caption, color = c.muted)
-                }
                 TextAction("Change profile photo", onClick = { picker.launch("image/*") })
             }
         }
         SectionCard(title = "Registration details") {
             ProfileFields(profile, { profile = it }, showUsername = false)
+            DigitsField(profile.birthDdMmYy, { profile = profile.copy(birthDdMmYy = it) }, "Birthdate (DDMMYY) — used to reset your PIN", 6)
         }
         message?.let { AccountBanner(it, isError = isError) }
         PrimaryButton(
@@ -292,8 +404,8 @@ fun AccountProfileScreen(
         SectionCard(title = "Account actions") {
             SecondaryButton(label = "Back", onClick = onBack, modifier = Modifier.fillMaxWidth())
             SecondaryButton(
-                label = "Log out",
-                onClick = { store.logout(); onLoggedOut() },
+                label = "Lock now",
+                onClick = { store.lockNow(); onLoggedOut() },
                 modifier = Modifier.fillMaxWidth()
             )
             if (!confirmDelete) {

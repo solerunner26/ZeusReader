@@ -47,6 +47,8 @@ object ZeusSizes {
     val iconXl = 32.dp
     val avatar = 44.dp
     val avatarXl = 92.dp
+    /** Round PIN-pad key (well above the 48dp touch minimum). */
+    val pinKey = 72.dp
     val iconBox = 42.dp
     val iconBoxSmall = 34.dp
     val quickTile = 54.dp

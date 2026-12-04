@@ -37,6 +37,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,7 +173,11 @@ internal fun HomeContent(
     }
     val context = LocalContext.current
     val greeting = remember { greetingFor(LocalTime.now().hour) }
-    val name = stats.displayName
+    // Re-read the profile whenever Home comes back, so a new photo or name shows straight away.
+    var profileTick by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { profileTick++ }
+    val account = remember(profileTick) { com.solerunner26.zeusreader.account.UserAccountStore(context).profile() }
+    val name = stats.displayName.ifBlank { account.firstName }
 
     LazyColumn(
         modifier = modifier
@@ -183,7 +189,12 @@ internal fun HomeContent(
     ) {
         item(key = "greeting") {
             Row(Modifier.fillMaxWidth().staggerIn(0), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ZeusSpacing.md)) {
-                Avatar(initial = name.ifBlank { "Z" }, onClick = onOpenProfile, contentDescription = "Your profile")
+                Avatar(
+                    initial = account.firstName.ifBlank { name }.ifBlank { "Z" },
+                    onClick = onOpenProfile,
+                    contentDescription = "Your profile",
+                    imagePath = account.avatarPath.takeIf { java.io.File(it).exists() }
+                )
                 Column(Modifier.weight(1f)) {
                     Text(if (name.isBlank()) greeting else "$greeting, $name", style = type.caption, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(

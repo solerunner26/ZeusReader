@@ -220,17 +220,33 @@ fun OwlStage(look: OwlLook, modifier: Modifier = Modifier, autoTurn: Boolean = t
                 loadedTick += 1f
             }
         }
+        var blinking by remember { mutableStateOf(false) }
+        // Entrance: one smooth full turn to say hello, then Bolt calmly looks left and right and blinks.
         LaunchedEffect(autoTurn, touched, reduce) {
             if (!autoTurn || touched || reduce) return@LaunchedEffect
-            delay(1_500L)
+            if (angle.value == 0f) {
+                delay(250L)
+                angle.animateTo(360f, tween(1_700, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                angle.snapTo(0f)
+            }
+            var t = 0f
             while (isActive && !touched) {
-                angle.snapTo(angle.value + 1.2f)
-                delay(40L)
+                delay(2_600L)
+                if (touched) break
+                t += 1f
+                val look = if (t.toInt() % 2 == 0) 0f else if (t.toInt() % 4 == 1) 30f else -30f
+                angle.animateTo(look, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                if (look == 0f) {
+                    blinking = true
+                    delay(140L)
+                    blinking = false
+                }
             }
         }
         val frame = frameFor(angle.value)
-        LaunchedEffect(frame, look.key, loadedTick) {
-            OwlFrames.load(context, look, frame, px)?.let { shown = it }
+        LaunchedEffect(frame, look.key, loadedTick, blinking) {
+            val img = if (blinking && frame == 0) OwlFrames.load(context, look, 0, px, blink = true) else OwlFrames.load(context, look, frame, px)
+            img?.let { shown = it }
         }
         Canvas(
             Modifier
@@ -261,6 +277,7 @@ fun OwlStage(look: OwlLook, modifier: Modifier = Modifier, autoTurn: Boolean = t
                     })
                 }
         ) {
+            if (look.aura == null) groundShadow()
             drawAura(look.aura, auraPhase, crop = false)
             shown?.let { drawOwl(it, crop = false, eink = false) }
         }
@@ -282,11 +299,14 @@ private fun DrawScope.drawOwl(image: ImageBitmap, crop: Boolean, eink: Boolean) 
     } else {
         IntOffset.Zero to IntSize(w, image.height)
     }
+    // Always square and centred: a tall or wide canvas must never squash Bolt.
+    val side = size.minDimension
     drawImage(
         image,
         srcOffset = src.first,
         srcSize = src.second,
-        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+        dstOffset = IntOffset(((size.width - side) / 2f).roundToInt(), ((size.height - side) / 2f).roundToInt()),
+        dstSize = IntSize(side.roundToInt(), side.roundToInt()),
         colorFilter = if (eink) grayscale else null
     )
 }
@@ -295,8 +315,10 @@ private fun DrawScope.drawOwl(image: ImageBitmap, crop: Boolean, eink: Boolean) 
 private fun DrawScope.drawAura(aura: String?, phase: Float, crop: Boolean) {
     if (aura == null) return
     val s = size.minDimension
-    // Map image fractions to this canvas, matching drawOwl's crop.
-    val (ox, oy, k) = if (crop) Triple(-0.12f / 0.76f * s, -0.16f / 0.76f * s, s / 0.76f) else Triple(0f, 0f, s)
+    val cx0 = (size.width - s) / 2f
+    val cy0 = (size.height - s) / 2f
+    // Map image fractions to this canvas, matching drawOwl's crop and centring.
+    val (ox, oy, k) = if (crop) Triple(cx0 - 0.12f / 0.76f * s, cy0 - 0.16f / 0.76f * s, s / 0.76f) else Triple(cx0, cy0, s)
     fun p(x: Float, y: Float) = Offset(ox + x * k, oy + y * k)
     val feet = OwlFrames.FEET_Y
     when (aura) {
@@ -347,6 +369,17 @@ private fun DrawScope.drawAura(aura: String?, phase: Float, crop: Boolean) {
             }
         }
     }
+}
+
+/** Soft contact shadow under Bolt's feet so he stands on the card instead of floating. */
+private fun DrawScope.groundShadow() {
+    val s = size.minDimension
+    val c = Offset(size.width / 2f, (size.height - s) / 2f + s * OwlFrames.FEET_Y)
+    drawOval(
+        Brush.radialGradient(listOf(Color.Black.copy(alpha = 0.22f), Color.Transparent), center = c, radius = s * 0.24f),
+        topLeft = Offset(c.x - s * 0.24f, c.y - s * 0.035f),
+        size = Size(s * 0.48f, s * 0.07f)
+    )
 }
 
 /** Soft accent glow behind Bolt on gradient cards. */

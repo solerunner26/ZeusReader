@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -984,10 +985,20 @@ fun ZeusSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier
     }
 }
 
-/** Gradient-ring avatar with an initial. */
+/** Gradient-ring avatar: the reader's photo when they set one, otherwise their initial. */
 @Composable
-fun Avatar(initial: String, modifier: Modifier = Modifier, size: Dp = ZeusSizes.avatar, onClick: (() -> Unit)? = null, contentDescription: String? = null) {
+fun Avatar(initial: String, modifier: Modifier = Modifier, size: Dp = ZeusSizes.avatar, onClick: (() -> Unit)? = null, contentDescription: String? = null, imagePath: String? = null) {
     val c = ZeusTheme.colors
+    val photo by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, imagePath) {
+        value = imagePath?.takeIf { it.isNotBlank() }?.let { path ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                    android.graphics.BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -997,7 +1008,17 @@ fun Avatar(initial: String, modifier: Modifier = Modifier, size: Dp = ZeusSizes.
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center
     ) {
-        CappedFontScale(1.2f) { Text(initial.take(1).uppercase(), style = ZeusTheme.type.headline, color = c.onAccent) }
+        val img = photo
+        if (img != null) {
+            androidx.compose.foundation.Image(
+                img,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().padding(ZeusSpacing.hairline * 2).clip(ZeusShapes.circle)
+            )
+        } else {
+            CappedFontScale(1.2f) { Text(initial.take(1).uppercase(), style = ZeusTheme.type.headline, color = c.onAccent) }
+        }
     }
 }
 

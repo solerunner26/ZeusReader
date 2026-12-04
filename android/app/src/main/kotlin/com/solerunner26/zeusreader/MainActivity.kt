@@ -115,6 +115,17 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.solerunner26.zeusreader.account.AppLock.onForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Opening a book starts the reader activity; that must not count as leaving the app.
+        if (!isChangingConfigurations) com.solerunner26.zeusreader.account.AppLock.onBackground()
+    }
+
     override fun onResume() {
         super.onResume()
         val report = ReaderCrashGuard.consumeCrashReport(this)
