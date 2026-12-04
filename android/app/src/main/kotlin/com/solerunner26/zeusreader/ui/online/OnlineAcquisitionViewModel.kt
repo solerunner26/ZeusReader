@@ -53,24 +53,52 @@ class OnlineAcquisitionViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(
         OnlineAcquisitionUiState(
-            serverUrl = prefs.getString("server_url", "https://zeusreader-relay.jaldip-sac.workers.dev")
-                ?: "https://zeusreader-relay.jaldip-sac.workers.dev",
-            pairingToken = prefs.getString("pairing_token", "zeus-dev-pairing-token")
-                ?: "zeus-dev-pairing-token"
+            serverUrl = prefs.getString("server_url", null).takeIf { !it.isNullOrBlank() }
+                ?: DEFAULT_SERVER_URL,
+            pairingToken = prefs.getString("pairing_token", null).takeIf { !it.isNullOrBlank() }
+                ?: DEFAULT_PAIRING_TOKEN
         )
     )
     val uiState: StateFlow<OnlineAcquisitionUiState> = _uiState.asStateFlow()
 
     init {
+        if (prefs.getString("server_url", null).isNullOrBlank() ||
+            prefs.getString("pairing_token", null).isNullOrBlank()
+        ) {
+            prefs.edit()
+                .putString("server_url", _uiState.value.serverUrl)
+                .putString("pairing_token", _uiState.value.pairingToken)
+                .apply()
+        }
         checkServerAndLoad()
     }
 
     fun updateServerConfig(url: String, token: String) {
-        prefs.edit()
-            .putString("server_url", url)
-            .putString("pairing_token", token)
-            .apply()
+        val editor = prefs.edit()
+        if (url.isNotBlank()) editor.putString("server_url", url.trim())
+        if (token.isNotBlank()) editor.putString("pairing_token", token.trim())
+        editor.apply()
         _uiState.update { it.copy(serverUrl = url, pairingToken = token) }
+    }
+
+    fun resetToDefaultServer() {
+        prefs.edit()
+            .putString("server_url", DEFAULT_SERVER_URL)
+            .putString("pairing_token", DEFAULT_PAIRING_TOKEN)
+            .apply()
+        _uiState.update {
+            it.copy(
+                serverUrl = DEFAULT_SERVER_URL,
+                pairingToken = DEFAULT_PAIRING_TOKEN,
+                statusMessage = "Restored default Cloudflare relay."
+            )
+        }
+        checkServerAndLoad()
+    }
+
+    companion object {
+        const val DEFAULT_SERVER_URL = "https://zeusreader-relay.jaldip-sac.workers.dev"
+        const val DEFAULT_PAIRING_TOKEN = "zeus-dev-pairing-token"
     }
 
     fun updateQuery(query: String) {

@@ -189,6 +189,14 @@ fun OnlineAcquisitionScreen(
                                     ) {
                                         Text("Backup Data")
                                     }
+                                    OutlinedButton(
+                                        onClick = viewModel::resetToDefaultServer,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Default")
+                                    }
                                 }
                                 state.slumStatus?.let { slum ->
                                     val staleText = if (slum.stale) " (cached/stale)" else ""
