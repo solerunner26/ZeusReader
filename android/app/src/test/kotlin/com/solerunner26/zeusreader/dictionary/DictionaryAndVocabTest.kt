@@ -77,10 +77,36 @@ class DictionaryAndVocabTest {
         assertEquals("capillary", inflected.matchedLemma)
         assertTrue(inflected.englishSenses.size >= 2)
 
-        val missing = dict.lookup("supercalifragilistic")
+        val missing = dict.lookup("supercalifragilistic", allowOnline = false)
         assertTrue(missing.englishSenses.isEmpty())
         assertTrue(missing.usedMlKitFallback)
         assertTrue(missing.hindiGlosses.first().isMlKitFallback)
+    }
+
+    @Test
+    fun inflectedIrregularAndIndianWordsAllFindMeanings() = runTest {
+        val dict = OfflineDictionaryRepository(context, fakeTranslation)
+        val disdained = dict.lookup("disdained", allowMlKitFallback = false, allowOnline = false)
+        assertEquals("disdain", disdained.matchedLemma)
+        assertEquals("verb", disdained.englishSenses.first().pos)
+        assertTrue(disdained.hindiGlosses.any { it.gloss.contains("तिरस्कार") })
+        assertTrue(disdained.synonyms.isNotEmpty())
+
+        assertEquals("run", dict.lookup("ran", allowMlKitFallback = false, allowOnline = false).matchedLemma)
+        assertEquals("child", dict.lookup("children", allowMlKitFallback = false, allowOnline = false).matchedLemma)
+        assertEquals("stop", dict.lookup("stopped,", allowMlKitFallback = false, allowOnline = false).matchedLemma)
+        assertTrue(dict.lookup("“Courage”", allowMlKitFallback = false, allowOnline = false).englishSenses.isNotEmpty())
+
+        val hindi = dict.lookup("किताब", allowMlKitFallback = false, allowOnline = false)
+        assertTrue(hindi.englishSenses.first().definition.contains("book"))
+    }
+
+    @Test
+    fun freeDictionaryResponseIsParsed() {
+        val json = org.json.JSONArray("""[{"word":"disdained","meanings":[{"partOfSpeech":"verb","synonyms":["scorn"],"definitions":[{"definition":"To regard with strong contempt.","example":"She disdained the offer."}]}]}]""")
+        val m = OnlineDictionary.parseFreeDictionary(json, "disdained")!!
+        assertEquals("verb", m.senses.first().pos)
+        assertEquals(listOf("scorn"), m.synonyms)
     }
 
     @Test

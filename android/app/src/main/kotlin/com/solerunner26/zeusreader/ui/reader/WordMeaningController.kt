@@ -69,7 +69,7 @@ class WordMeaningController(
     fun markSaved() = _state.update { it.copy(saved = true) }
 
     private suspend fun fillModelGloss(lookup: DictionaryLookupResult?, language: StudyTargetLanguage) {
-        if (!translation.isLanguageReady(language)) return
+        // The on-device model downloads its pack once (Wi-Fi) and then works offline forever.
         val source = lookup?.matchedLemma?.takeIf { it.isNotBlank() } ?: word
         val gloss = translation.translateFromEnglish(source, language).getOrNull()
             ?.takeIf { it.isNotBlank() && !it.equals(source, ignoreCase = true) }

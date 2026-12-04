@@ -882,6 +882,65 @@ async function handle(req: Request, env: Env, ctx: ExecutionContext): Promise<Re
       return jsonResponse({ translations, model: env.GEMINI_API_KEY ? "gemini-flash-lite" : WORKERS_AI_MODEL });
     }
 
+    // Dictionary fallback for words the app's offline dictionary doesn't know:
+    // English senses from the Free Dictionary API + Hindi/Gujarati words from Workers AI, cached 90 days.
+    if (path === "/v1/dict" && req.method === "GET") {
+      const word = (url.searchParams.get("word") || "").trim().toLowerCase();
+      if (!/^[\p{L}][\p{L}'\- ]{0,40}$/u.test(word)) return jsonResponse({ detail: "Invalid word" }, 400);
+      const key = `dict:v1:${word}`;
+      const cached = await env.CACHE.get(key);
+      if (cached) return jsonResponse(JSON.parse(cached));
+      const out = await lookupWord(env, word);
+      if (!out.senses.length && !out.hi && !out.gu) return jsonResponse({ detail: "Not found" }, 404);
+      await env.CACHE.put(key, JSON.stringify(out), { expirationTtl: 86400 * 90 });
+      return jsonResponse(out);
+    }
+
     return jsonResponse({ detail: "Not found" }, 404);
   }
+}
+
+interface DictSense { pos: string; definition: string; example: string }
+
+async function lookupWord(env: Env, word: string): Promise<{ word: string; senses: DictSense[]; synonyms: string[]; hi: string; gu: string; source: string }> {
+  const senses: DictSense[] = [];
+  const synonyms: string[] = [];
+  try {
+    const r = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`, { signal: AbortSignal.timeout(5000) });
+    if (r.ok) {
+      const data = (await r.json()) as Array<{ meanings?: Array<{ partOfSpeech?: string; synonyms?: string[]; definitions?: Array<{ definition?: string; example?: string }> }> }>;
+      for (const entry of data) {
+        for (const m of entry.meanings || []) {
+          for (const s of m.synonyms || []) if (synonyms.length < 6 && !synonyms.includes(s)) synonyms.push(s);
+          for (const d of (m.definitions || []).slice(0, 3)) {
+            if (d.definition) senses.push({ pos: m.partOfSpeech || "", definition: d.definition, example: d.example || "" });
+          }
+        }
+      }
+    }
+  } catch {
+    // fall through to AI
+  }
+  let hi = "";
+  let gu = "";
+  if (env.AI) {
+    try {
+      const hint = senses[0]?.definition ? ` (meaning: ${senses[0].definition})` : "";
+      const raw = await runWorkersAi(
+        env,
+        `Give the meaning of the English word "${word}"${hint} as one or two common words in Hindi and in Gujarati. ` +
+          `If no English meaning exists, also give a short English definition. ` +
+          `Reply ONLY as JSON: {"hi":"...","gu":"...","en":"..."}`
+      );
+      const start = raw.indexOf("{");
+      const end = raw.lastIndexOf("}");
+      const j = JSON.parse(start >= 0 && end > start ? raw.slice(start, end + 1) : raw) as { hi?: string; gu?: string; en?: string };
+      hi = (j.hi || "").slice(0, 80);
+      gu = (j.gu || "").slice(0, 80);
+      if (!senses.length && j.en) senses.push({ pos: "", definition: j.en.slice(0, 300), example: "" });
+    } catch {
+      // AI unavailable: English only
+    }
+  }
+  return { word, senses: senses.slice(0, 6), synonyms, hi, gu, source: env.AI ? "ZeusReader relay (Free Dictionary + AI)" : "ZeusReader relay (Free Dictionary)" };
 }

@@ -141,9 +141,17 @@ internal fun BubbleCard(
             } else {
                 Text(
                     modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite },
-                    text = sense?.definition ?: "No offline meaning for this word yet.",
+                    text = sense?.definition?.replaceFirstChar { it.uppercase() }
+                        ?: if (meaning.gloss.isNullOrBlank()) "This looks like a name or a rare spelling. Connect to the internet once and Bolt will look it up online." else "",
                     style = type.body, color = if (sense != null) c.ink else c.muted, maxLines = 4, overflow = TextOverflow.Ellipsis
                 )
+                // A second sense with a different part of speech helps with words like "book" (noun / verb).
+                meaning.lookup?.englishSenses?.drop(1)?.firstOrNull { it.pos != sense?.pos || it.definition != sense.definition }?.let { second ->
+                    Text("${second.pos.ifBlank { "also" }}: ${second.definition}", style = type.caption, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                meaning.lookup?.synonyms?.takeIf { it.isNotEmpty() }?.let { syn ->
+                    Text("Similar: " + syn.take(4).joinToString(", "), style = type.caption, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 meaning.gloss?.takeIf { it.isNotBlank() }?.let { gloss ->
                     Text(
                         gloss,
