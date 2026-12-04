@@ -26,7 +26,13 @@ data class ExtractedBookMetadata(
     val cleanedTitle: String = "",
     val description: String = "",
     val language: String = "",
-    val year: String = ""
+    val year: String = "",
+    /** Where the cover came from: "inside the book", "Open Library", "Google Books" or "" (none). */
+    val coverSource: String = "",
+    /** Online source of author/genre/description, or "" when nothing was fetched. */
+    val detailsSource: String = "",
+    /** True when an online lookup was attempted but the network was unreachable. */
+    val offline: Boolean = false
 )
 
 /**
@@ -60,6 +66,9 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         var resolvedDescription = ""
         var resolvedLanguage = ""
         var resolvedYear = ""
+        var coverSource = if (resolvedCoverPath != null) "saved earlier" else ""
+        var detailsSource = ""
+        var offline = false
         val cleanedTitle = cleanDisplayTitle(title)
 
         if (resolvedCoverPath == null && !localPath.isNullOrBlank()) {
@@ -69,11 +78,13 @@ class BookCoverAndMetadataExtractor @Inject constructor(
                     "EPUB" -> {
                         if (extractEpubCover(sourceFile, coverFile)) {
                             resolvedCoverPath = coverFile.absolutePath
+                            coverSource = "inside the book"
                         }
                     }
                     "PDF", "XPS", "OXPS" -> {
                         if (extractPdfPageZeroCover(sourceFile, coverFile)) {
                             resolvedCoverPath = coverFile.absolutePath
+                            coverSource = "first page of the book"
                         }
                     }
                 }
@@ -81,8 +92,10 @@ class BookCoverAndMetadataExtractor @Inject constructor(
         }
 
         if (allowNetworkLookup && (resolvedCoverPath == null || resolvedAuthors == null || resolvedCategory == "General")) {
-            val remote = fetchOpenLibraryMetadata(cleanedTitle, resolvedAuthors.orEmpty())
-                ?: fetchGoogleBooksMetadata(cleanedTitle, resolvedAuthors.orEmpty())
+            offline = !isOnline()
+            val fromOpenLibrary = if (offline) null else fetchOpenLibraryMetadata(cleanedTitle, resolvedAuthors.orEmpty())
+            val remote = fromOpenLibrary ?: if (offline) null else fetchGoogleBooksMetadata(cleanedTitle, resolvedAuthors.orEmpty())
+            if (remote != null) detailsSource = if (fromOpenLibrary != null) "Open Library" else "Google Books"
             if (remote != null) {
                 if (resolvedAuthors == null && !remote.author.isNullOrBlank()) {
                     resolvedAuthors = remote.author
@@ -94,13 +107,15 @@ class BookCoverAndMetadataExtractor @Inject constructor(
                     resolvedCategory = remote.category
                 }
                 if (resolvedCoverPath == null && remote.coverId != null) {
-                    if (downloadOpenLibraryCover(remote.coverId, coverFile)) {
+                    if (downloadOpenLibraryCover(remote.coverId, coverFile) && isGoodCover(coverFile)) {
                         resolvedCoverPath = coverFile.absolutePath
+                        coverSource = "Open Library"
                     }
                 }
                 if (resolvedCoverPath == null && remote.coverUrl != null) {
-                    if (downloadRemoteCover(remote.coverUrl, coverFile)) {
+                    if (downloadRemoteCover(remote.coverUrl, coverFile) && isGoodCover(coverFile)) {
                         resolvedCoverPath = coverFile.absolutePath
+                        coverSource = "Google Books"
                     }
                 }
             }
@@ -113,8 +128,26 @@ class BookCoverAndMetadataExtractor @Inject constructor(
             cleanedTitle = cleanedTitle,
             description = resolvedDescription,
             language = resolvedLanguage,
-            year = resolvedYear
+            year = resolvedYear,
+            coverSource = coverSource,
+            detailsSource = detailsSource,
+            offline = offline
         )
+    }
+
+    private fun isOnline(): Boolean = runCatching {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    }.getOrDefault(true)
+
+    /** Rejects blank placeholders and thumbnails too small to look good on a shelf. */
+    private fun isGoodCover(file: File): Boolean {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, o)
+        val ok = o.outWidth >= 120 && o.outHeight >= 160 && o.outHeight >= o.outWidth * 0.9
+        if (!ok) file.delete()
+        return ok
     }
 
     private fun extractEpubCover(epubFile: File, targetFile: File): Boolean = runCatching {
@@ -187,8 +220,14 @@ class BookCoverAndMetadataExtractor @Inject constructor(
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val docs = JSONObject(body).optJSONArray("docs") ?: return@runCatching null
             if (docs.length() == 0) return@runCatching null
-            val doc = docs.getJSONObject(0)
-            val author = doc.optJSONArray("author_name")?.optString(0)?.takeIf { it.isNotBlank() }
+            // Pick the result whose title matches best (and that has a cover), not blindly the first.
+            val doc = (0 until docs.length()).map { docs.getJSONObject(it) }.maxByOrNull { d ->
+                titleSimilarity(cleanTitle, d.optString("title")) * 10 +
+                    (if (d.has("cover_i")) 2 else 0) +
+                    (if (authorHint.isNotBlank() && d.optJSONArray("author_name")?.optString(0)?.contains(authorHint.split(' ').last(), ignoreCase = true) == true) 3 else 0)
+            } ?: return@runCatching null
+            if (titleSimilarity(cleanTitle, doc.optString("title")) < 0.35) return@runCatching null
+            val author = doc.optJSONArray("author_name")?.optString(0)?.takeIf { it.isNotBlank() }?.let { normalizeAuthor(it) }
             val coverId = if (doc.has("cover_i")) doc.optInt("cover_i") else null
             val subjects = buildString {
                 val arr = doc.optJSONArray("subject")
@@ -230,7 +269,8 @@ class BookCoverAndMetadataExtractor @Inject constructor(
             if (items.length() == 0) return@runCatching null
             val info = items.getJSONObject(0).optJSONObject("volumeInfo") ?: return@runCatching null
             val authors = info.optJSONArray("authors")
-            val author = if (authors != null && authors.length() > 0) authors.optString(0) else null
+            val author = if (authors != null && authors.length() > 0) normalizeAuthor(authors.optString(0)) else null
+            if (titleSimilarity(title, info.optString("title")) < 0.35) return@runCatching null
             val links = info.optJSONObject("imageLinks")
             val cover = (links?.optString("thumbnail") ?: links?.optString("smallThumbnail"))
                 ?.replace("http://", "https://")
@@ -243,7 +283,7 @@ class BookCoverAndMetadataExtractor @Inject constructor(
                 coverId = null,
                 category = inferCategoryFromText("$title $catText"),
                 coverUrl = cover,
-                description = info.optString("description").take(600),
+                description = cleanDescription(info.optString("description")),
                 language = info.optString("language"),
                 year = info.optString("publishedDate").take(4)
             )
@@ -285,6 +325,29 @@ class BookCoverAndMetadataExtractor @Inject constructor(
     }.getOrDefault(false)
 
     companion object {
+        /** Word-overlap similarity 0..1 between two titles (case and punctuation ignored). */
+        fun titleSimilarity(a: String, b: String): Double {
+            fun words(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(' ').filter { it.length > 1 && it !in setOf("the", "a", "an", "of", "and") }.toSet()
+            val x = words(a)
+            val y = words(b)
+            if (x.isEmpty() || y.isEmpty()) return 0.0
+            return (x intersect y).size.toDouble() / maxOf(x.size, y.size)
+        }
+
+        /** "Herbert, Frank" → "Frank Herbert"; trims stray spaces and ALL-CAPS. */
+        fun normalizeAuthor(raw: String): String {
+            var a = raw.trim().replace(Regex("\\s+"), " ")
+            Regex("^([^,]+),\\s*([^,]+)$").find(a)?.let { a = "${it.groupValues[2]} ${it.groupValues[1]}" }
+            if (a == a.uppercase() && a.any { it.isLetter() }) a = a.lowercase().split(' ').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+            return a
+        }
+
+        /** Strips HTML tags/entities and squeezes whitespace from online descriptions. */
+        fun cleanDescription(raw: String): String =
+            raw.replace(Regex("<[^>]+>"), " ")
+                .replace("&quot;", "\"").replace("&amp;", "&").replace("&#39;", "'").replace("&nbsp;", " ")
+                .replace(Regex("\\s+"), " ").trim().take(600)
+
         val RACK_CATEGORIES = listOf(
             "All",
             "Fiction",

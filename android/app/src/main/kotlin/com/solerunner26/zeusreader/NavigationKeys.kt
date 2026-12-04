@@ -29,6 +29,9 @@ data object VocabularyRoute : NavKey
 data object PrepareOfflineRoute : NavKey
 
 @Serializable
+data object BookInfoRoute : NavKey
+
+@Serializable
 data object SettingsRoute : NavKey
 
 @Serializable

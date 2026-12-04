@@ -121,6 +121,7 @@ fun LibraryScreen(
     onOpenPrepareOffline: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenOnline: () -> Unit = {},
+    onOpenBookInfo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -178,6 +179,7 @@ fun LibraryScreen(
         onOpenPrepareOffline = onOpenPrepareOffline,
         onOpenSettings = onOpenSettings,
         onOpenOnline = onOpenOnline,
+        onOpenBookInfo = onOpenBookInfo,
         onSearchQueryChange = viewModel::onSearchQueryChange,
         onFilterSelected = viewModel::onFilterSelected,
         onRackSelected = viewModel::onRackCategorySelected,
@@ -220,6 +222,7 @@ internal fun LibraryScreenContent(
     onOpenPrepareOffline: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenOnline: () -> Unit = {},
+    onOpenBookInfo: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onFilterSelected: (LibraryFormatFilter) -> Unit,
     onRackSelected: (String) -> Unit = {},
@@ -259,6 +262,7 @@ internal fun LibraryScreenContent(
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, shape = ZeusShapes.card, containerColor = c.card) {
                         LibraryMenuItem(Icons.Rounded.FolderCopy, stringResource(R.string.library_watched_folders)) { menuOpen = false; onOpenWatchedFolders() }
                         LibraryMenuItem(Icons.Rounded.Public, "Find books online") { menuOpen = false; onOpenOnline() }
+                        LibraryMenuItem(Icons.Rounded.Refresh, "Book info (covers & details)") { menuOpen = false; onOpenBookInfo() }
                         LibraryMenuItem(Icons.Rounded.Translate, "Offline language packs") { menuOpen = false; onOpenPrepareOffline() }
                         LibraryMenuItem(Icons.Rounded.Settings, "Settings") { menuOpen = false; onOpenSettings() }
                     }

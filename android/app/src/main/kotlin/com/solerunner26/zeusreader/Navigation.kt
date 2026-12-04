@@ -282,7 +282,8 @@ fun MainNavigation(
                         onOpenVocabulary = { goTab(VocabularyRoute) },
                         onOpenPrepareOffline = { backStack.add(PrepareOfflineRoute) },
                         onOpenSettings = { backStack.add(SettingsRoute) },
-                        onOpenOnline = { backStack.add(OnlineRoute) }
+                        onOpenOnline = { backStack.add(OnlineRoute) },
+                        onOpenBookInfo = { backStack.add(BookInfoRoute) }
                     )
                 }
 
@@ -367,11 +368,17 @@ fun MainNavigation(
                         onOpenOnline = { backStack.add(OnlineRoute) },
                         onOpenHelp = { backStack.add(HelpRoute) },
                         onOpenMascot = { goTab(MascotRoute) },
-                        onOpenAccount = { backStack.add(AccountRoute) }
+                        onOpenAccount = { backStack.add(AccountRoute) },
+                        onOpenBookInfo = { backStack.add(BookInfoRoute) }
                     )
                 }
 
                 entry<HelpRoute> { HelpScreen(onBack = popOrHome) }
+
+                entry<BookInfoRoute> {
+                    val viewModel: LibraryViewModel = hiltViewModel()
+                    com.solerunner26.zeusreader.ui.library.BookInfoScreen(viewModel = viewModel, onBack = popOrHome)
+                }
 
                 entry<VocabularyRoute> {
                     val viewModel: VocabularyViewModel = hiltViewModel()

@@ -67,6 +67,22 @@ class UiTourScreenshotTest {
     @Test
     fun register() = shot("register") { RegisterScreen(onRegistered = {}) }
 
+    @Test
+    fun bookInfo() = shot("book_info") {
+        val books = listOf(
+            com.solerunner26.zeusreader.ui.preview.PreviewFixtures.book(1, "Dune", "Frank Herbert", progress = 120).copy(category = "Fiction"),
+            com.solerunner26.zeusreader.ui.preview.PreviewFixtures.book(2, "Sapiens", "", format = "PDF")
+        )
+        com.solerunner26.zeusreader.ui.library.BookInfoContent(
+            books = books,
+            records = mapOf(
+                books[0].editionId to com.solerunner26.zeusreader.ui.library.BookInfoRecord(books[0].editionId, "Open Library", "Open Library", true, "Fiction", "Set on the desert planet Arrakis…", "1965", "Found on Open Library", 1L)
+            ),
+            progress = com.solerunner26.zeusreader.ui.library.BookInfoProgress(true, 1, 2, "Sapiens"),
+            onRefresh = {}, onBack = {}
+        )
+    }
+
     private fun word(i: Int, w: String, en: String, tr: String, ctx: String) = VocabWordEntity(
         id = "v$i", word = w, lemma = w, targetLang = "hi", englishMeaning = en, translatedMeaning = tr,
         bookTitle = "The Great Gatsby", sentenceContext = ctx, nextReviewEpochMs = 0L, createdAtEpochMs = 0L, updatedAtEpochMs = 0L

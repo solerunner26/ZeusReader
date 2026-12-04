@@ -135,7 +135,12 @@ class LibraryViewModel @Inject constructor(
 
     private val coverRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun refreshCoversAndMetadata(books: List<LibraryBookSummary>) {
+    /** Book info screen: per-book details log + live progress of the current pass. */
+    val bookInfo: StateFlow<Map<String, BookInfoRecord>> =
+        appContext?.let { BookInfoLog.of(it).records } ?: MutableStateFlow(emptyMap())
+    val bookInfoProgress: StateFlow<BookInfoProgress> = BookInfoLog.progress
+
+    fun refreshCoversAndMetadata(books: List<LibraryBookSummary>, force: Boolean = false) {
         // LaunchedEffect(books.size) can re-enter while a pass is still running;
         // never run two enrichment passes at once.
         if (!coverRefreshInFlight.compareAndSet(false, true)) return
@@ -154,12 +159,15 @@ class LibraryViewModel @Inject constructor(
                 // every library emission; retry at most weekly per edition.
                 val attempts = appContext?.getSharedPreferences("zeus_cover_attempts", 0)
                 val nowMs = System.currentTimeMillis()
-                books.filter { it.coverPath.isNullOrBlank() || it.authors.isBlank() || it.category == "General" }
+                val log = appContext?.let { BookInfoLog.of(it) }
+                val todo = books.filter { force || it.coverPath.isNullOrBlank() || it.authors.isBlank() || it.category == "General" || log?.records?.value?.containsKey(it.editionId) != true }
                     .filter { book ->
                         val last = attempts?.getLong(book.editionId, 0L) ?: 0L
-                        nowMs - last > 7L * 24 * 60 * 60 * 1000
+                        force || nowMs - last > 7L * 24 * 60 * 60 * 1000
                     }
-                .forEach { book ->
+                if (todo.isNotEmpty()) BookInfoLog.progress.value = BookInfoProgress(true, 0, todo.size, todo.first().title)
+                todo.forEachIndexed { index, book ->
+                    BookInfoLog.progress.value = BookInfoProgress(true, index, todo.size, book.title)
                     attempts?.edit()?.putLong(book.editionId, System.currentTimeMillis())?.apply()
                     val meta = extractor.extractAndEnrich(
                         editionId = book.editionId,
@@ -185,8 +193,28 @@ class LibraryViewModel @Inject constructor(
                         language = meta.language,
                         category = meta.category
                     )
+                    val previous = log?.records?.value?.get(book.editionId)
+                    log?.put(
+                        BookInfoRecord(
+                            editionId = book.editionId,
+                            coverSource = meta.coverSource.ifBlank { if (meta.coverPath != null || book.coverPath != null) previous?.coverSource?.ifBlank { "saved earlier" } ?: "saved earlier" else "" },
+                            detailsSource = meta.detailsSource.ifBlank { previous?.detailsSource.orEmpty() },
+                            hasAuthor = !meta.authors.isNullOrBlank() || book.authors.isNotBlank(),
+                            genre = meta.category.takeIf { it != "General" } ?: book.category,
+                            description = meta.description.ifBlank { previous?.description.orEmpty() },
+                            year = meta.year.ifBlank { previous?.year.orEmpty() },
+                            status = when {
+                                meta.detailsSource.isNotBlank() -> "Found on ${meta.detailsSource}"
+                                meta.offline -> "Offline — will try again when you're connected"
+                                meta.coverSource.isNotBlank() -> "Cover taken from the book file"
+                                else -> previous?.status?.takeIf { it.startsWith("Found") } ?: "Not found online — you can edit the details yourself"
+                            },
+                            checkedAtMs = System.currentTimeMillis()
+                        )
+                    )
                 }
             } finally {
+                BookInfoLog.progress.value = BookInfoProgress(false, BookInfoLog.progress.value.total, BookInfoLog.progress.value.total, "")
                 coverRefreshInFlight.set(false)
             }
         }

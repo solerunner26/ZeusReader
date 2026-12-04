@@ -15,8 +15,8 @@ android {
         applicationId = "com.solerunner26.zeusreader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.14.0-private"
+        versionCode = 20
+        versionName = "0.15.0-private"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phones only: dropping the x86/x86_64 emulator libraries roughly halves the APK
         // (MuPDF, ML Kit translate and OCR ship ~70 MB of native code per ABI pair).

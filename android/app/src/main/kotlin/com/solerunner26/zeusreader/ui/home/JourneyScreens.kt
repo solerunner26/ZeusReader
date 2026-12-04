@@ -384,6 +384,7 @@ fun ProfileScreen(
     onOpenHelp: () -> Unit,
     onOpenMascot: () -> Unit = {},
     onOpenAccount: () -> Unit = {},
+    onOpenBookInfo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val c = ZeusTheme.colors
@@ -475,6 +476,8 @@ fun ProfileScreen(
             MenuRow("Offline language packs", icon = Icons.Rounded.CloudDownload, chevron = true, onClick = onOpenOffline)
             ZeusDivider()
             MenuRow("Online books", icon = Icons.Rounded.Public, chevron = true, onClick = onOpenOnline)
+            ZeusDivider()
+            MenuRow("Book info (covers & details)", icon = Icons.Rounded.AutoAwesome, chevron = true, onClick = onOpenBookInfo)
             ZeusDivider()
             MenuRow(
                 "${mascotStore.displayName} · your reading owl",
